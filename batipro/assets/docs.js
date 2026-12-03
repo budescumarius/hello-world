@@ -388,7 +388,7 @@ function docFileName(kind, it, variant = '') {
   return `${label}_${fileTitle(no)}${variant === 'simple' ? '_simplifiee' : ''}`;
 }
 function printDocPage(kind, id, it, d, c, project, title, html, typ, co, fname, rap = 0, rest = 0) {
-  const mailDoc = () => {
+  const mailDoc = async () => {
     if (rap) { // rappel de paiement : texte du niveau, la facture en pièce jointe, rappel noté sur la facture une fois envoyé
       return sendMailDialog({
         subject: `${RAPPELS[rap]} – facture ${it.number || ''} – reste à payer ${money(rest)}`,
@@ -407,8 +407,19 @@ function printDocPage(kind, id, it, d, c, project, title, html, typ, co, fname, 
       : kind === 'invoice' ? `Bonjour,\n\nVeuillez trouver ci-joint notre ${label.toLowerCase()} ${it.number || ''} d'un montant de ${tot} TVAC${d.due ? `, payable avant le ${fmtDate(d.due)}` : ''}${co.iban ? ` sur le compte ${co.iban} avec la communication ${d.communication || it.number}` : ''}.\n\n${mailSign()}`
       : kind === 'order' && d.status === 'proposition' ? `Bonjour,\n\nNous vous proposons de réaliser pour nous les travaux décrits dans la proposition de prix ${it.number} ci-jointe${project ? `, sur le chantier ${project.data.name} (${[project.data.address, project.data.city].filter(Boolean).join(', ')})` : ''}, pour un montant de ${money(totals(d).base)} HTVA.\n\nMerci de nous confirmer votre accord par retour d'e-mail : la proposition acceptée vaudra bon de commande, et vous pourrez nous facturer selon l'avancement des travaux.\n\n${mailSign()}`
       : `Bonjour,\n\nVeuillez trouver ci-joint notre bon de commande ${it.number}${d.deliveryDate ? `, livraison souhaitée le ${fmtDate(d.deliveryDate)}` : ''}${project ? ` sur le chantier ${project.data.name} (${[project.data.address, project.data.city].filter(Boolean).join(', ')})` : ''}.\n\nMerci de nous confirmer la bonne réception.\n\n${mailSign()}`;
+    // commande / proposition : lien pour accepter ou refuser en ligne (et, s'il utilise BâtiPro, dans son application)
+    let share = null; let mbody = body;
+    if (kind === 'order' && ['proposition', 'brouillon', 'envoyee'].includes(d.status)) {
+      share = await api('POST', `share/order/${it.id}`).catch(() => null);
+      if (share) {
+        const k = mbody.lastIndexOf('\n\n');
+        const link = `Pour ${d.status === 'proposition' ? 'accepter ou refuser cette proposition' : 'confirmer ou refuser ce bon de commande'} en un clic :\n${share.url}`;
+        mbody = k > 0 ? `${mbody.slice(0, k)}\n\n${link}${mbody.slice(k)}` : `${mbody}\n\n${link}`;
+        if (share.batipro) toast(`${share.batipro.name || 'Ce sous-traitant'} utilise BâtiPro : ${d.status === 'proposition' ? 'la proposition' : 'la commande'} apparaîtra aussi directement dans son application.`, 6000);
+      }
+    }
     sendMailDialog({
-      subject: ea ? `${label} – à approuver${d.ea && d.ea.approveBy ? ` avant le ${fmtDate(d.ea.approveBy)}` : ''}${site}` : `${label} ${it.number || ''}${site}`.trim(), body,
+      subject: ea ? `${label} – à approuver${d.ea && d.ea.approveBy ? ` avant le ${fmtDate(d.ea.approveBy)}` : ''}${site}` : `${label} ${it.number || ''}${site}`.trim(), body: mbody,
       recipients: [...(c ? [contactRcpt(c, kind === 'order' ? 'Fournisseur' : 'Client', true)] : []), ...S.users.filter((u) => u.active && u.id !== S.me.id).map((u) => userRcpt(u, 'Notre équipe', false))],
       ref: { type: typ, id: it.id }, projectId: it.project_id, pdfName: `${fname || fileTitle(title)}.pdf`,
       // facture simplifiée : l'état d'avancement détaillé en 2e pièce jointe (et inversement)
@@ -420,6 +431,7 @@ function printDocPage(kind, id, it, d, c, project, title, html, typ, co, fname, 
         if (kind === 'quote' && d.status === 'brouillon') { d.status = 'envoye'; d.sentAt = today(); }
         if (kind === 'order' && d.status === 'brouillon') d.status = 'envoyee';
         if (kind === 'order' && d.status === 'proposition') d.proposalSentAt = today();
+        if (share) api('POST', `share/${share.id}/sent`).catch(() => {});
         persist(typ, it).catch(() => {});
       },
     });

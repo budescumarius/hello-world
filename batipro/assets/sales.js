@@ -997,6 +997,86 @@ function subProgressModal(it, exps, prog) {
   calc();
 }
 
+// ---------------------------------------------------------------- Commandes reçues d'une autre firme BâtiPro (nous sommes le sous-traitant)
+const RCV_ST = { ouvert: ['À répondre', '#e8590c'], accepte: ['Acceptée', '#2f9e44'], refuse: ['Refusée', '#e03131'], annule: ['Retirée', '#adb5bd'] };
+const rcvWhat = (s) => (s.proposal ? 'Proposition de prix' : 'Bon de commande');
+route('received', async (id) => {
+  if (id) return receivedPage(+id);
+  const rows = await api('GET', 'share/inbox');
+  const page = layout({ active: 'orders', icon: 'truck', title: 'Commandes reçues', sub: 'Propositions de prix et bons de commande envoyés par vos donneurs d\'ordre qui utilisent BâtiPro' });
+  dataTable(page, {
+    rows, state: ui.tbl_rcv || (ui.tbl_rcv = {}),
+    search: (r) => [r.snap.number, r.snap.from && r.snap.from.name, r.snap.project && r.snap.project.name].join(' '),
+    filters: { def: '', options: [['', 'Toutes'], ...Object.entries(RCV_ST).map(([k, [l, c]]) => [k, l, c])], match: (r, f) => r.state === f },
+    columns: [
+      { l: 'Reçue le', v: (r) => fmtDate(String(r.sent_at || '').slice(0, 10)), sort: (r) => r.sent_at },
+      { l: 'Donneur d\'ordre', v: (r) => `<b>${esc((r.snap.from || {}).name || '')}</b>` },
+      { l: 'Document', v: (r) => `${esc(rcvWhat(r.snap))} ${esc(r.snap.number || '')}` },
+      { l: 'Chantier', v: (r) => esc((r.snap.project || {}).name || '') },
+      { l: 'Statut', v: (r) => badge(...RCV_ST[r.state]) + (r.linked_quote ? ' <small class="muted">· devis créé</small>' : '') },
+      { l: 'Total HTVA', cls: 'r', v: (r) => `<b>${money(r.snap.base)}</b>`, sort: (r) => r.snap.base },
+    ],
+    onRow: (r) => go(`#/received/${r.id}`), empty: 'Aucune commande reçue. Quand un donneur d\'ordre qui utilise BâtiPro vous envoie une proposition de prix ou un bon de commande, il apparaît ici.',
+  });
+});
+async function receivedPage(id) {
+  const r = await api('GET', `share/inbox/${id}`); const s = r.snap; const f = s.from || {}; const p = s.project;
+  const page = layout({ active: 'orders', icon: 'truck', title: `${rcvWhat(s)} ${s.number || ''}`, back: '#/received', sub: `${badge(...RCV_ST[r.state])} <span class="muted">de ${esc(f.name || '')}</span>` });
+  page.innerHTML = `<div class="card doc-head">
+      <div><small class="muted">Donneur d'ordre</small><b>${esc(f.name || '')}</b><small class="muted">${esc([f.vat && `TVA ${f.vat}`, f.email, f.phone].filter(Boolean).join(' · '))}</small></div>
+      <div><small class="muted">Chantier</small><b>${p ? esc(p.name || '') : '—'}</b><small class="muted">${p ? esc([p.address, [p.zip, p.city].filter(Boolean).join(' ')].filter(Boolean).join(', ')) : ''}</small></div>
+      <div><small class="muted">Date · début souhaité</small><b>${fmtDate(s.date)} → ${fmtDate(s.deliveryDate) || '—'}</b></div></div>
+    ${s.notes ? `<div class="card"><b>Remarques</b><p>${esc(s.notes).replace(/\n/g, '<br>')}</p></div>` : ''}
+    <div class="card"><table class="dt"><thead><tr><th>Description</th><th class="r">Qté</th><th class="r">PU HTVA</th><th class="r">Total HTVA</th></tr></thead><tbody>
+      ${(s.lines || []).map((l) => (l.kind !== 'item' ? `<tr><td colspan="4"><b>${esc(l.desc)}</b></td></tr>` : `<tr><td>${esc(l.desc).replace(/\n/g, '<br>')}</td><td class="r">${fnum(num(l.qty), 3)} ${esc(l.unit || '')}</td><td class="r">${money(l.price)}</td><td class="r">${money(l.total)}</td></tr>`)).join('')}
+      <tr><td colspan="3"><b>Total HTVA</b></td><td class="r"><b>${money(s.base)}</b></td></tr></tbody></table></div>
+    <section class="card" data-rcv></section>`;
+  const box = $('[data-rcv]', page);
+  if (r.state === 'ouvert') {
+    box.innerHTML = `<div class="card-h"><h3>Votre réponse</h3></div><p class="muted">${s.proposal ? 'En acceptant, cette proposition de prix devient le bon de commande.' : 'Confirmez ou refusez ce bon de commande.'} ${esc(f.name || 'Le donneur d\'ordre')} est prévenu immédiatement.</p>
+      <label class="field full"><span>Remarque (facultatif)</span><textarea data-note rows="2" placeholder="ex. date de début possible, conditions…"></textarea></label>
+      <div class="toolbar"><button class="btn primary" data-acc>✓ Accepter</button><button class="btn" data-ref>✕ Refuser</button></div>`;
+    const answer = async (ok) => {
+      if (!ok && !confirm('Refuser cette commande ?')) return;
+      try { const x = await api('POST', `share/inbox/${id}/answer`, { accept: ok, name: S.me.name, note: $('[data-note]', box).value }); toast(x.result === 'accepte' ? 'Acceptée : rattachez-la maintenant à un chantier' : x.result === 'refuse' ? 'Refusée' : 'Cette commande a déjà reçu une réponse', 4000); render(); } catch (e) { toast(e.message, 5000); }
+    };
+    $('[data-acc]', box).onclick = () => answer(true); $('[data-ref]', box).onclick = () => answer(false);
+  } else if (r.state === 'accepte') {
+    if (r.linked_quote) {
+      box.innerHTML = `<div class="card-h"><h3>Suivi chez vous</h3></div><p>Acceptée${r.answer_name ? ` par ${esc(r.answer_name)}` : ''}. Elle est reprise dans votre devis accepté : facturez selon l'avancement avec les <b>états d'avancement</b>.</p>
+        <div class="toolbar"><a class="btn" href="#/quote/${r.linked_quote}">Ouvrir le devis</a>${r.linked_project ? `<a class="btn" href="#/project/${r.linked_project}">Ouvrir le chantier</a><button class="btn primary" data-ea>${I.plus} État d'avancement</button>` : ''}</div>`;
+      const ea = $('[data-ea]', box); if (ea) ea.onclick = () => newProgress(r.linked_project);
+    } else {
+      const projects = (await db.list('project')).filter((x) => !['termine', 'annule'].includes(x.data.status));
+      box.innerHTML = `<div class="card-h"><h3>Rattacher à un chantier</h3></div><p class="muted">Un devis accepté est créé chez vous avec ces postes et ces prix (client : ${esc(f.name || '')}). Vous facturez ensuite selon l'avancement, avec les états d'avancement habituels.</p>
+        <div class="form-grid"><label class="field"><span>Chantier</span><select data-pj><option value="">➕ Créer un nouveau chantier${p && p.name ? ` « ${esc(p.name)} »` : ''}</option>${projects.map((x) => `<option value="${x.id}">${esc(x.number || '')} · ${esc(x.data.name || '')}</option>`).join('')}</select></label></div>
+        <div class="toolbar"><button class="btn primary" data-link>Créer le devis accepté</button></div>`;
+      $('[data-link]', box).onclick = async (e) => { e.target.disabled = true; try { await receivedToQuote(r, +$('[data-pj]', box).value || null); } catch (err) { e.target.disabled = false; toast(err.message, 5000); } };
+    }
+  } else box.innerHTML = `<p class="muted">${r.state === 'refuse' ? `Refusée${r.answer_name ? ` par ${esc(r.answer_name)}` : ''}${r.answered_at ? ` le ${fmtDate(String(r.answered_at).slice(0, 10))}` : ''}.` : 'Cette demande a été retirée par le donneur d\'ordre.'}</p>`;
+}
+async function receivedToQuote(r, projectId) {
+  const s = r.snap; const f = s.from || {}; const p = s.project || {};
+  const dig = (v) => String(v || '').replace(/\D/g, '').replace(/^(\d{9})$/, '0$1');
+  const contacts = await db.list('contact');
+  let cli = contacts.find((c) => f.vat && dig(c.data.vat) && dig(c.data.vat) === dig(f.vat)) || contacts.find((c) => f.name && (c.data.company || '').trim().toLowerCase() === f.name.trim().toLowerCase());
+  if (!cli) cli = await persist('contact', { data: { kind: 'client', company: f.name || 'Donneur d\'ordre', vat: f.vat || '', address: f.street || '', zip: f.zip || '', city: f.city || '', email: f.email || '', phone: f.phone || '', country: f.country || '' } });
+  if (!projectId) {
+    const pr = await persist('project', { data: { name: p.name || `Sous-traitance ${f.name || ''}`.trim(), status: 'preparation', clientId: cli.id, address: p.address || '', zip: p.zip || '', city: p.city || '' } });
+    projectId = pr.id;
+  }
+  // sous-traitance entre entreprises belges assujetties : autoliquidation (TVA due par le donneur d'ordre)
+  const reverse = /^BE/i.test(String(f.vat || '').trim()) && /^BE/i.test(String(company().vat || '').trim());
+  const q = await persist('quote', { project_id: projectId, data: {
+    clientId: cli.id, status: 'accepte', acceptedAt: today(), date: today(), title: `${rcvWhat(s)} ${s.number || ''} – ${f.name || ''}`.trim(), clientRef: s.number || '', reverse,
+    fromShare: r.id, siteAddress: [p.address, [p.zip, p.city].filter(Boolean).join(' ')].filter(Boolean).join(', '),
+    lines: (s.lines || []).map((l) => (l.kind === 'item' ? { id: lid(), kind: 'item', desc: l.desc, unit: l.unit, qty: l.qty, price: l.price, vat: reverse ? 0 : defVat() } : { id: lid(), kind: 'title', desc: l.desc })),
+  } });
+  await api('POST', `share/inbox/${r.id}/link`, { quoteId: q.id, projectId });
+  toast(`Devis ${q.number || ''} accepté créé${reverse ? ' (autoliquidation)' : ''} : facturez selon l'avancement`, 5000);
+  go(`#/quote/${q.id}`);
+}
+
 route('orders', async (kind = 'fournisseur') => {
   const [orders, contacts, projects] = await Promise.all([db.list('order'), db.list('contact'), db.list('project')]);
   const rows = orders.filter((o) => (o.data.kind || 'fournisseur') === kind);
@@ -1033,7 +1113,8 @@ route('order', async (id) => {
       <button class="btn sm">${I.edit} Modifier</button></div>
     ${isProp ? `<div class="hint-box warn"><span><b>Proposition de prix au sous-traitant</b> – total proposé ${money(totals(d).base)} HT${cliTot ? ` · prix client ${money(cliTot)} HT · marge ${money(cliTot - totals(d).base)}` : ''}. Envoyez-la ; quand le sous-traitant l'accepte, elle devient automatiquement le bon de commande.</span><span class="grow"></span>
       <button class="btn sm" data-sendprop>${I.mail} Envoyer la proposition</button><button class="btn sm primary" data-accept>✓ Acceptée → bon de commande</button><button class="btn sm" data-refuse>✕ Refusée</button></div>` : ''}
-    ${d.kind === 'soustraitant' && d.acceptedAt ? `<div class="hint-box">Proposition acceptée par le sous-traitant le ${fmtDate(d.acceptedAt)} : bon de commande.</div>` : ''}
+    ${d.answer ? `<div class="hint-box ${d.answer.ok ? '' : 'warn'}" data-answer>${d.answer.ok ? '✓ Acceptée' : '✕ Refusée'} par <b>${esc(d.answer.name || 'le sous-traitant')}</b> le ${fmtDate(String(d.answer.t || '').slice(0, 10))} ${d.answer.via === 'app' ? 'dans son application BâtiPro' : 'via le lien de l\'e-mail'}${d.answer.note ? ` – « ${esc(d.answer.note)} »` : ''}${d.answer.ok && d.kind === 'soustraitant' ? ' : c\'est maintenant le bon de commande.' : ''}</div>`
+      : d.kind === 'soustraitant' && d.acceptedAt ? `<div class="hint-box">Proposition acceptée par le sous-traitant le ${fmtDate(d.acceptedAt)} : bon de commande.</div>` : ''}
     <div class="status-bar">${Object.entries(OST).filter(([k]) => d.kind === 'soustraitant' || !SUB_ONLY_ST.includes(k) || d.status === k).map(([k, [l, col]]) => `<button class="${d.status === k ? 'on' : ''}" data-st="${k}" style="--c:${col}">${l}</button>`).join('')}</div>
     <div id="lines"></div><div class="cols-2"><div></div><div id="tot"></div></div>
     ${showProg ? '<section class="card" data-subprog></section>' : ''}`;

@@ -1055,6 +1055,11 @@ switch ($seg[0] ?? '') {
 
     // ------------------------------------------------------------ Historique des actions
     // ------------------------------------------------------------ PILOTAGE MADIBU (extraits bancaires, contrôle de trésorerie) – administrateurs
+    case 'share': // commande envoyée au sous-traitant : lien de réponse, commandes reçues d'autres firmes BâtiPro
+        require_once __DIR__ . '/share.php';
+        share_route($method, $seg);
+        break;
+
     case 'pilot':
         require_once __DIR__ . '/pilotage/bank.php';
         pil_route($method, $seg);
