@@ -416,7 +416,8 @@ route('quote', async (id) => {
   $('[data-act=more]').onclick = () => menuSheet(`Devis ${q.number}`, [
     { label: 'Modifier l\'en-tête', icon: 'edit', run: () => quoteHead(q, contacts, projects, render) },
     { label: 'Créer une facture…', icon: 'coins', run: async () => { await save.flush(); invoiceFromQuote(q); } },
-    ...(isSimple() ? [] : [{ label: 'Créer les commandes fournisseurs / sous-traitants', icon: 'truck', run: async () => { await save.flush(); ordersFromQuote(q); } }]),
+    ...(isSimple() ? [] : [{ label: 'Créer les commandes fournisseurs / sous-traitants', icon: 'truck', run: async () => { await save.flush(); ordersFromQuote(q); } },
+      { label: 'Sous-traiter des postes (proposition de prix)', icon: 'truck', run: async () => { await save.flush(); subcontractFromQuote(q.project_id, q); } }]),
     ...(!q.project_id ? [{ label: 'Créer le chantier', icon: 'crane', run: async () => { await save.flush(); createProjectFromQuote(q); } }] : []),
     { label: 'Envoyer par email', icon: 'mail', run: () => go(`#/print/quote/${q.id}?mail=1`) },
     { label: 'Dupliquer (nouvelle version)', icon: 'copy', run: async () => { await save.flush(); const n = await persist('quote', { project_id: q.project_id, data: { ...JSON.parse(JSON.stringify(d)), status: 'brouillon', date: today(), valid: addDays(today(), num(company().quoteValidity) || 30), acceptedAt: null, sentAt: null, title: d.title } }); go(`#/quote/${n.id}`); } },
@@ -896,6 +897,106 @@ async function ordersFromQuote(q) {
   };
 }
 
+// ---------------------------------------------------------------- Sous-traitance : proposition de prix -> bon de commande -> factures d'avancement
+async function subcontractFromQuote(projectId, quote) {
+  let quotes = quote ? [await fullOf('quote', quote)] : (await db.list('quote', { project: projectId })).filter((q) => q.data.status !== 'refuse');
+  if (!quote) { const acc = quotes.filter((q) => q.data.status === 'accepte'); if (acc.length) quotes = acc; }
+  if (!quotes.length) return toast('Aucun devis sur ce chantier', 4000);
+  const contacts = await db.list('contact');
+  const subs = contacts.filter((c) => c.data.kind === 'soustraitant');
+  if (!subs.length) return toast('Ajoutez d\'abord le sous-traitant dans Contacts (type « Sous-traitant »)', 4500);
+  let q = await fullOf('quote', quotes[0]);
+  const items = () => (q.data.lines || []).filter((l) => l.kind === 'item' && !l.option);
+  const m = modal(`${mhead('Sous-traiter des postes du devis')}<div class="m-body">
+    <p class="muted">Cochez les postes à confier au sous-traitant et indiquez <b>votre prix proposé</b>. Il reçoit une proposition de prix ; s'il l'accepte, elle devient automatiquement un bon de commande, sur lequel il vous facture selon l'avancement.</p>
+    <div class="form-grid">
+      <label class="field"><span>Devis client</span><select data-q>${quotes.map((x) => `<option value="${x.id}">${esc(x.number || '')} · ${esc(x.data.title || '')} (${money(totals(x.data).base)} HT)</option>`).join('')}</select></label>
+      <label class="field"><span>Sous-traitant *</span><select data-sub><option value="">—</option>${subs.map((s) => `<option value="${s.id}">${esc(contactName(s))}</option>`).join('')}</select></label>
+      <label class="field"><span>Prix proposé = % du prix client</span><span style="display:flex;gap:6px;align-items:center"><input data-pct inputmode="decimal" class="r" value="80" style="max-width:90px"><button type="button" class="btn sm" data-apply>Appliquer aux postes cochés</button></span></label>
+    </div>
+    <div data-tbl></div></div>
+    <div class="m-foot"><span data-sum class="muted"></span><span class="grow"></span><button class="btn" data-close>Annuler</button><button class="btn primary" data-ok>Créer la proposition de prix</button></div>`, { wide: true });
+  const pctOf = () => num($('[data-pct]', m.el).value);
+  const draw = () => {
+    const ls = items();
+    $('[data-tbl]', m.el).innerHTML = ls.length ? `<table class="dt sub-tbl"><thead><tr><th><input type="checkbox" data-all></th><th>Poste</th><th class="r">Qté</th><th class="r">PU client</th><th class="r">PU proposé</th><th class="r">Total proposé</th></tr></thead><tbody>
+      ${ls.map((l, i) => `<tr><td><input type="checkbox" data-c="${i}"></td><td>${esc(String(l.desc || '').split('\n')[0])}${l.type ? `<br><small class="muted">${esc(TYPES[l.type] || 'Ouvrage')}</small>` : ''}</td>
+        <td class="r">${fnum(num(l.qty), 3)} ${esc(l.unit || '')}</td><td class="r">${money(num(l.price))}</td>
+        <td class="r"><input data-p="${i}" inputmode="decimal" class="r" style="max-width:110px" value="${famt(r2(num(l.price) * pctOf() / 100))}"></td><td class="r" data-t="${i}"></td></tr>`).join('')}</tbody></table>`
+      : '<p class="muted">Ce devis n\'a aucun poste.</p>';
+    const all = $('[data-all]', m.el); if (all) all.onchange = () => { $$('[data-c]', m.el).forEach((c) => { c.checked = all.checked; }); calc(); };
+    $$('[data-c],[data-p]', m.el).forEach((x) => { x.oninput = calc; x.onchange = calc; });
+    calc();
+  };
+  const calc = () => {
+    const ls = items(); let cli = 0; let prop = 0; let n = 0;
+    ls.forEach((l, i) => {
+      const t = r2(num(l.qty) * num($(`[data-p="${i}"]`, m.el).value));
+      $(`[data-t="${i}"]`, m.el).textContent = money(t);
+      if ($(`[data-c="${i}"]`, m.el).checked) { n++; prop += t; cli += r2(num(l.qty) * num(l.price)); }
+    });
+    $('[data-sum]', m.el).innerHTML = n ? `${n} poste(s) · client ${money(cli)} HT · proposé <b>${money(prop)}</b> HT · marge <b>${money(cli - prop)}</b>${cli ? ` (${fnum((cli - prop) / cli * 100, 1)} %)` : ''}` : 'Aucun poste coché';
+  };
+  $('[data-q]', m.el).onchange = async (e) => { q = await fullOf('quote', quotes.find((x) => x.id === +e.target.value)); draw(); };
+  $('[data-apply]', m.el).onclick = () => { items().forEach((l, i) => { if ($(`[data-c="${i}"]`, m.el).checked) $(`[data-p="${i}"]`, m.el).value = famt(r2(num(l.price) * pctOf() / 100)); }); calc(); };
+  $('[data-ok]', m.el).onclick = async () => {
+    const sid = +$('[data-sub]', m.el).value; if (!sid) return toast('Choisissez le sous-traitant');
+    const lines = []; items().forEach((l, i) => {
+      if (!$(`[data-c="${i}"]`, m.el).checked) return;
+      lines.push({ id: lid(), kind: 'item', desc: l.desc, unit: l.unit, qty: l.qty, price: r2(num($(`[data-p="${i}"]`, m.el).value)), vat: l.vat, type: 'st', srcLineId: l.id, clientPrice: num(l.price) });
+    });
+    if (!lines.length) return toast('Cochez au moins un poste');
+    const it = await persist('order', { project_id: q.project_id || projectId || null, data: { kind: 'soustraitant', supplierId: sid, status: 'proposition', date: today(), quoteId: q.id, lines, history: [{ t: new Date().toISOString(), by: S.me.id, text: `Proposition de prix créée depuis le devis ${q.number || ''}` }] } });
+    m.close(); toast('Proposition de prix créée : envoyez-la au sous-traitant', 4000);
+    go(`#/order/${it.id}`);
+  };
+  draw();
+}
+const subProgOf = (exps) => { const p = {}; exps.forEach((e) => Object.entries(e.data.orderProg || {}).forEach(([k, v]) => { p[k] = Math.max(p[k] || 0, num(v)); })); return p; };
+const subLineTot = (l) => r2(num(l.qty) * num(l.price));
+async function subProgressCard(el, it, refresh) {
+  const d = it.data; const tot = totals(d).base;
+  const exps = (await db.list('expense')).filter((e) => +e.data.orderId === it.id && !e.data.refused).sort((a, b) => String(a.data.date || '').localeCompare(String(b.data.date || '')));
+  const done = r2(exps.reduce((a, e) => a + num(e.data.amount), 0)); const prog = subProgOf(exps);
+  const pct = tot ? Math.min(100, done / tot * 100) : 0; const rest = r2(tot - done);
+  const items = (d.lines || []).filter((l) => l.kind === 'item');
+  el.innerHTML = `<div class="card-h"><h3>Avancement et factures du sous-traitant</h3><span class="grow"></span><button class="btn primary sm" data-prog>${I.plus} Facture d'avancement…</button></div>
+    <div class="kpis inner">${kpi('Bon de commande HT', money(tot))}${kpi('Déjà facturé HT', money(done), { sub: `${fnum(pct, 1)} %` })}${kpi('Reste à facturer HT', money(rest), { cls: rest < -0.01 ? 'late' : '' })}</div>
+    <div class="progress" style="height:8px;background:#e9ecef;border-radius:6px;margin:8px 0 12px"><i style="display:block;height:100%;width:${fnum(pct, 1).replace(',', '.')}%;background:#0c8599;border-radius:6px"></i></div>
+    ${rest < -0.01 ? `<div class="hint-box warn">⚠ Le sous-traitant a facturé ${money(-rest)} de plus que le bon de commande.</div>` : ''}
+    <table class="dt"><thead><tr><th>Poste</th><th class="r">Total HT</th><th class="r">Avancement facturé</th></tr></thead><tbody>
+    ${items.map((l) => `<tr><td>${esc(String(l.desc || '').split('\n')[0])}</td><td class="r">${money(subLineTot(l))}</td><td class="r">${fnum(prog[l.id] || 0, 1)} %</td></tr>`).join('')}</tbody></table>
+    ${exps.length ? `<div class="section-t" style="margin-top:12px">Factures reçues</div><table class="dt"><thead><tr><th>Facture</th><th>Date</th><th>Libellé</th><th class="r">HT</th></tr></thead><tbody>
+      ${exps.map((e) => `<tr class="click" data-exp="${e.id}"><td><b>${esc(e.data.ref || '—')}</b></td><td>${fmtDate(e.data.date)}</td><td>${esc(e.data.desc || '')}</td><td class="r">${money(e.data.amount)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Aucune facture du sous-traitant pour l\'instant.</p>'}`;
+  $$('[data-exp]', el).forEach((r) => { r.onclick = () => go(`#/purchase/${r.dataset.exp}`); });
+  $('[data-prog]', el).onclick = () => subProgressModal(it, exps, prog);
+  // entièrement facturé : la commande passe en « Facturée »
+  if (tot > 0 && rest <= 0.01 && ['confirmee', 'livree'].includes(d.status)) { d.status = 'facturee'; await persist('order', it, { silent: true }); refresh(); }
+}
+function subProgressModal(it, exps, prog) {
+  const d = it.data; const items = (d.lines || []).filter((l) => l.kind === 'item');
+  const n = exps.length + 1;
+  const m = modal(`${mhead(`Facture d'avancement n° ${n} – ${it.number || ''}`)}<div class="m-body">
+    <p class="muted">Indiquez l'avancement <b>cumulé</b> de chaque poste (en %). Le montant de cette facture = avancement de la période × total du poste.</p>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><span>Tous les postes à</span><input data-gl inputmode="decimal" class="r" style="max-width:80px" placeholder="%"><button type="button" class="btn sm" data-glok>Appliquer</button></div>
+    <table class="dt"><thead><tr><th>Poste</th><th class="r">Total HT</th><th class="r">Déjà facturé</th><th class="r">Cumul %</th><th class="r">Cette facture</th></tr></thead><tbody>
+    ${items.map((l, i) => `<tr><td>${esc(String(l.desc || '').split('\n')[0])}</td><td class="r">${money(subLineTot(l))}</td><td class="r">${fnum(prog[l.id] || 0, 1)} %</td>
+      <td class="r"><input data-pc="${i}" inputmode="decimal" class="r" style="max-width:80px" value="${fnum(prog[l.id] || 0, 1)}"></td><td class="r" data-am="${i}"></td></tr>`).join('')}</tbody></table></div>
+    <div class="m-foot"><span data-sum></span><span class="grow"></span><button class="btn" data-close>Annuler</button><button class="btn primary" data-ok>Enregistrer la facture…</button></div>`, { wide: true });
+  const read = () => items.map((l, i) => { const v = Math.max(0, Math.min(100, num($(`[data-pc="${i}"]`, m.el).value))); return { l, v, amt: r2(subLineTot(l) * (v - (prog[l.id] || 0)) / 100) }; });
+  const calc = () => { const r = read(); r.forEach((x, i) => { $(`[data-am="${i}"]`, m.el).textContent = money(x.amt); }); $('[data-sum]', m.el).innerHTML = `Montant de cette facture : <b>${money(r.reduce((a, x) => a + x.amt, 0))}</b> HT`; };
+  $$('[data-pc]', m.el).forEach((x) => { x.oninput = calc; });
+  $('[data-glok]', m.el).onclick = () => { const g = $('[data-gl]', m.el).value; $$('[data-pc]', m.el).forEach((x, i) => { x.value = fnum(Math.max(num(g), prog[items[i].id] || 0), 1); }); calc(); };
+  $('[data-ok]', m.el).onclick = () => {
+    const r = read(); const amt = r2(r.reduce((a, x) => a + x.amt, 0));
+    if (r.some((x) => x.v < (prog[x.l.id] || 0) - 0.001)) return toast('L\'avancement cumulé ne peut pas être inférieur au déjà facturé (sinon, enregistrez une note de crédit)', 5000);
+    if (amt <= 0) return toast('Aucun avancement depuis la dernière facture');
+    m.close();
+    editExpense(null, { project_id: it.project_id, supplierId: d.supplierId, orderId: it.id, orderSitNo: n, orderProg: Object.fromEntries(r.map((x) => [x.l.id, x.v])), amount: amt, category: 'st', desc: `Avancement n° ${n} – commande ${it.number || ''}` });
+  };
+  calc();
+}
+
 route('orders', async (kind = 'fournisseur') => {
   const [orders, contacts, projects] = await Promise.all([db.list('order'), db.list('contact'), db.list('project')]);
   const rows = orders.filter((o) => (o.data.kind || 'fournisseur') === kind);
@@ -919,16 +1020,32 @@ route('order', async (id) => {
   const [contacts, projects] = await Promise.all([db.list('contact'), db.list('project')]);
   const d = it.data;
   const sup = byId(contacts, d.supplierId); const pr = byId(projects, it.project_id);
+  const isProp = d.kind === 'soustraitant' && d.status === 'proposition';
+  const cliTot = r2((d.lines || []).reduce((a, l) => a + (l.clientPrice !== undefined ? num(l.qty) * num(l.clientPrice) : 0), 0));
+  const showProg = d.kind === 'soustraitant' && ['confirmee', 'livree', 'facturee'].includes(d.status);
   const save = debounce(async () => { try { await persist('order', it, { silent: true }); $('[data-saved]').textContent = 'Enregistré'; } catch (e) { toast('Erreur : ' + e.message); } }, 800);
-  const page = layout({ active: 'orders', icon: 'truck', title: `Commande ${it.number}`, back: pr ? `#/project/${pr.id}/orders` : `#/orders/${d.kind || 'fournisseur'}`,
+  const page = layout({ active: 'orders', icon: 'truck', title: `${isProp ? 'Proposition de prix' : 'Commande'} ${it.number}`, back: pr ? `#/project/${pr.id}/orders` : `#/orders/${d.kind || 'fournisseur'}`,
     sub: `${st(OST, d.status)} <span class="muted" data-saved></span>`, actions: `<a class="btn" href="#/print/order/${it.id}">${I.print} PDF</a><button class="btn" data-act="more">${I.more} Actions</button>` });
   page.innerHTML = `<div class="card doc-head" data-act="head">
       <div><small class="muted">${d.kind === 'soustraitant' ? 'Sous-traitant' : 'Fournisseur'}</small><b>${sup ? `<a href="#/contact/${sup.id}">${esc(contactName(sup))}</a>` : '<span class="late">À définir</span>'}</b></div>
       <div><small class="muted">Chantier</small><b>${pr ? `<a href="#/project/${pr.id}">${esc(pr.data.name)}</a>` : '—'}</b></div>
       <div><small class="muted">Date · livraison</small><b>${fmtDate(d.date)} → ${fmtDate(d.deliveryDate) || '—'}</b></div>
       <button class="btn sm">${I.edit} Modifier</button></div>
-    <div class="status-bar">${Object.entries(OST).map(([k, [l, col]]) => `<button class="${d.status === k ? 'on' : ''}" data-st="${k}" style="--c:${col}">${l}</button>`).join('')}</div>
-    <div id="lines"></div><div class="cols-2"><div></div><div id="tot"></div></div>`;
+    ${isProp ? `<div class="hint-box warn"><span><b>Proposition de prix au sous-traitant</b> – total proposé ${money(totals(d).base)} HT${cliTot ? ` · prix client ${money(cliTot)} HT · marge ${money(cliTot - totals(d).base)}` : ''}. Envoyez-la ; quand le sous-traitant l'accepte, elle devient automatiquement le bon de commande.</span><span class="grow"></span>
+      <button class="btn sm" data-sendprop>${I.mail} Envoyer la proposition</button><button class="btn sm primary" data-accept>✓ Acceptée → bon de commande</button><button class="btn sm" data-refuse>✕ Refusée</button></div>` : ''}
+    ${d.kind === 'soustraitant' && d.acceptedAt ? `<div class="hint-box">Proposition acceptée par le sous-traitant le ${fmtDate(d.acceptedAt)} : bon de commande.</div>` : ''}
+    <div class="status-bar">${Object.entries(OST).filter(([k]) => d.kind === 'soustraitant' || !SUB_ONLY_ST.includes(k) || d.status === k).map(([k, [l, col]]) => `<button class="${d.status === k ? 'on' : ''}" data-st="${k}" style="--c:${col}">${l}</button>`).join('')}</div>
+    <div id="lines"></div><div class="cols-2"><div></div><div id="tot"></div></div>
+    ${showProg ? '<section class="card" data-subprog></section>' : ''}`;
+  if (showProg) subProgressCard($('[data-subprog]'), it, render);
+  const sendProp = $('[data-sendprop]'); if (sendProp) sendProp.onclick = async () => { await save.flush(); go(`#/print/order/${it.id}?mail=1`); };
+  const acc = $('[data-accept]'); if (acc) acc.onclick = async () => {
+    if (!d.supplierId) return toast('Choisissez d\'abord le sous-traitant');
+    await save.flush(); d.status = 'confirmee'; d.acceptedAt = today();
+    d.history = [...(d.history || []), { t: new Date().toISOString(), by: S.me.id, text: 'Proposition acceptée : bon de commande' }];
+    await persist('order', it); toast('Proposition acceptée : c\'est maintenant un bon de commande', 4000); render();
+  };
+  const ref = $('[data-refuse]'); if (ref) ref.onclick = async () => { if (!confirm('Le sous-traitant a refusé cette proposition ?')) return; await save.flush(); d.status = 'refusee'; await persist('order', it); render(); };
   const drawTot = () => { $('#tot').innerHTML = totalsBox(totals(d), d, false); };
   linesEditor($('#lines'), d, { showCost: false, onChange: () => { drawTot(); $('[data-saved]').textContent = 'Modification…'; save(); } });
   drawTot();
@@ -946,7 +1063,8 @@ route('order', async (id) => {
   $('[data-act=head]').onclick = (e) => { if (!e.target.closest('a')) head(); };
   $$('[data-st]').forEach((b) => { b.onclick = async () => { await save.flush(); d.status = b.dataset.st; await persist('order', it); render(); }; });
   $('[data-act=more]').onclick = () => menuSheet('Commande', [
-    { label: 'Envoyer par email', icon: 'mail', run: () => go(`#/print/order/${it.id}?mail=1`) },
+    { label: isProp ? 'Envoyer la proposition par email' : 'Envoyer par email', icon: 'mail', run: () => go(`#/print/order/${it.id}?mail=1`) },
+    ...(showProg ? [{ label: 'Enregistrer une facture d\'avancement du sous-traitant', icon: 'coins', run: async () => { const exps = (await db.list('expense')).filter((e) => +e.data.orderId === it.id && !e.data.refused); subProgressModal(it, exps, subProgOf(exps)); } }] : []),
     { label: 'Enregistrer la facture fournisseur (achat)', icon: 'coins', run: () => editExpense(null, { project_id: it.project_id, supplierId: d.supplierId, orderId: it.id, amount: totals(d).base, category: d.kind === 'soustraitant' ? 'st' : 'mat', desc: `Commande ${it.number}` }) },
     { sep: true },
     { label: 'Supprimer', danger: true, icon: 'trash', run: async () => { if (confirm('Supprimer cette commande ?')) { await db.del('order', it.id); go(pr ? `#/project/${pr.id}/orders` : '#/orders/fournisseur'); } } },

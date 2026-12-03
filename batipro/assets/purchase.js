@@ -308,6 +308,7 @@ route('purchase', async (id) => {
   const vatOpts = (r) => [...new Set([...vatList(), num(r)])].sort((a, b) => b - a).map((x) => `<option value="${x}" ${num(r) === x ? 'selected' : ''}>${fnum(x)} %</option>`).join('');
   page.innerHTML = `${d.external ? '<div class="alert info"><b>Dépense reprise d\'un autre logiciel.</b> Elle sert uniquement au suivi du chantier (rentabilité) : elle n\'est pas envoyée au comptable (export comptable).</div>' : ''}<div class="pi">
     <section class="card"><div class="card-h"><h3>Informations générales</h3></div>
+      ${d.orderId ? `<div class="hint-box" data-orderlink>Facture liée au <a href="#/order/${+d.orderId}">bon de commande</a>${d.orderSitNo ? ` · avancement n° ${+d.orderSitNo}` : ''}</div>` : ''}
       ${d.refused ? `<div class="hint-box warn">Facture refusée${d.refuseReason ? ' : ' + esc(d.refuseReason) : ''}.</div>` : ''}
       ${d.readNote && st === 'avalider' ? `<div class="hint-box">${esc(d.readNote)}${/\.pdf$/i.test(d.fileName || '') ? ` <button type="button" class="link-btn" data-reread>Relire la facture</button>` : ''}</div>` : ''}
       ${dup ? `<div class="hint-box warn">⚠ Doublon probable : la facture ${esc(d.ref)} de ce fournisseur existe déjà (${fmtDate(dup.data.date)}, ${money(dup.data.amount)} HT). <a href="#/purchase/${dup.id}">Ouvrir l'autre</a></div>` : ''}

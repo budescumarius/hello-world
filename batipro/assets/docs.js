@@ -81,6 +81,7 @@ const isEAdoc = (kind, d) => kind === 'invoice' && d.kind === 'situation' && d.s
 function docLabel(kind, d, t) {
   if (isEAdoc(kind, d)) return 'État d\'avancement';
   if (kind === 'quote' && d.estimate) return 'Estimatif';
+  if (kind === 'order' && d.kind === 'soustraitant' && d.status === 'proposition') return 'Proposition de prix – sous-traitance';
   if (kind === 'quote' && d.avenantOf) return `Avenant n° ${d.avenantNo || ''}${d.parentNumber ? ` au devis ${d.parentNumber}` : ''}`;
   const raw = kind === 'quote' ? t.quoteTitle : kind === 'order' ? t.orderTitle : d.kind === 'avoir' ? t.creditTitle
     : d.kind && d.kind !== 'facture' && IKIND[d.kind] ? IKIND[d.kind] : t.invoiceTitle;
@@ -400,10 +401,11 @@ function printDocPage(kind, id, it, d, c, project, title, html, typ, co, fname, 
     const tot = money(totals(d).total);
     const site = project ? ` – ${project.data.name}` : '';
     const ea = isEAdoc(kind, d);
-    const label = ea ? `État d'avancement EA${d.situationNo || ''}` : kind === 'invoice' ? (IKIND[d.kind] || 'Facture') : kind === 'quote' ? 'Devis' : 'Bon de commande';
+    const label = ea ? `État d'avancement EA${d.situationNo || ''}` : kind === 'invoice' ? (IKIND[d.kind] || 'Facture') : kind === 'quote' ? 'Devis' : kind === 'order' && d.kind === 'soustraitant' && d.status === 'proposition' ? 'Proposition de prix' : 'Bon de commande';
     const body = ea ? `Bonjour,\n\nVeuillez trouver ci-joint notre état d'avancement EA${d.situationNo || ''}${site ? ` pour le chantier ${project.data.name}` : ''}, d'un montant de ${tot} TVAC pour cette période.\n\nMerci de nous le retourner approuvé${d.ea && d.ea.approveBy ? ` avant le ${fmtDate(d.ea.approveBy)}` : ''}. Sans remarque de votre part dans ce délai, il sera considéré comme accepté et nous établirons la facture correspondante.\n\n${mailSign()}`
       : kind === 'quote' ? `Bonjour,\n\nVeuillez trouver ci-joint notre devis ${it.number}${d.title ? ` « ${d.title} »` : ''} d'un montant de ${tot} TVAC.\n\nNous restons à votre disposition pour toute question.\n\n${mailSign()}`
       : kind === 'invoice' ? `Bonjour,\n\nVeuillez trouver ci-joint notre ${label.toLowerCase()} ${it.number || ''} d'un montant de ${tot} TVAC${d.due ? `, payable avant le ${fmtDate(d.due)}` : ''}${co.iban ? ` sur le compte ${co.iban} avec la communication ${d.communication || it.number}` : ''}.\n\n${mailSign()}`
+      : kind === 'order' && d.status === 'proposition' ? `Bonjour,\n\nNous vous proposons de réaliser pour nous les travaux décrits dans la proposition de prix ${it.number} ci-jointe${project ? `, sur le chantier ${project.data.name} (${[project.data.address, project.data.city].filter(Boolean).join(', ')})` : ''}, pour un montant de ${money(totals(d).base)} HTVA.\n\nMerci de nous confirmer votre accord par retour d'e-mail : la proposition acceptée vaudra bon de commande, et vous pourrez nous facturer selon l'avancement des travaux.\n\n${mailSign()}`
       : `Bonjour,\n\nVeuillez trouver ci-joint notre bon de commande ${it.number}${d.deliveryDate ? `, livraison souhaitée le ${fmtDate(d.deliveryDate)}` : ''}${project ? ` sur le chantier ${project.data.name} (${[project.data.address, project.data.city].filter(Boolean).join(', ')})` : ''}.\n\nMerci de nous confirmer la bonne réception.\n\n${mailSign()}`;
     sendMailDialog({
       subject: ea ? `${label} – à approuver${d.ea && d.ea.approveBy ? ` avant le ${fmtDate(d.ea.approveBy)}` : ''}${site}` : `${label} ${it.number || ''}${site}`.trim(), body,
@@ -417,6 +419,7 @@ function printDocPage(kind, id, it, d, c, project, title, html, typ, co, fname, 
         d.sent = [...(d.sent || []), { t: new Date().toISOString(), to, by: S.me.id }];
         if (kind === 'quote' && d.status === 'brouillon') { d.status = 'envoye'; d.sentAt = today(); }
         if (kind === 'order' && d.status === 'brouillon') d.status = 'envoyee';
+        if (kind === 'order' && d.status === 'proposition') d.proposalSentAt = today();
         persist(typ, it).catch(() => {});
       },
     });

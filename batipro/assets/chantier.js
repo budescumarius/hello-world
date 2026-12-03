@@ -283,7 +283,7 @@ async function tabPQuotes(p, el, contacts) {
 }
 async function tabPOrders(p, el, contacts) {
   const [orders, quotes] = await Promise.all([db.list('order', { project: p.id }), db.list('quote', { project: p.id })]);
-  el.innerHTML = `<div class="toolbar"><span class="grow"></span>${quotes.length ? '<button class="btn" data-act="fq">Depuis un devis…</button>' : ''}<button class="btn primary" data-act="no">${I.plus} Nouvelle commande</button></div><div id="tbl"></div>`;
+  el.innerHTML = `<div class="toolbar"><span class="grow"></span>${quotes.length ? '<button class="btn" data-act="sub">Sous-traiter des postes…</button><button class="btn" data-act="fq">Depuis un devis…</button>' : ''}<button class="btn primary" data-act="no">${I.plus} Nouvelle commande</button></div><div id="tbl"></div>`;
   dataTable($('#tbl', el), {
     rows: orders, select: { actions: (x) => multiActions('order', x) }, columns: [{ l: 'N°', v: (o) => `<b>${esc(o.number)}</b>` }, { l: 'Type', v: (o) => (o.data.kind === 'soustraitant' ? 'Sous-traitant' : 'Fournisseur') }, { l: 'Fournisseur', v: (o) => esc(contactName(byId(contacts, o.data.supplierId))) },
       { l: 'Date', v: (o) => fmtDate(o.data.date) }, { l: 'Livraison', v: (o) => fmtDate(o.data.deliveryDate) }, { l: 'Statut', v: (o) => st(OST, o.data.status) }, { l: 'Total HT', cls: 'r', v: (o) => `<b>${money(totals(o.data).base)}</b>` }],
@@ -291,6 +291,7 @@ async function tabPOrders(p, el, contacts) {
     footer: (l) => `<tr><td colspan="6">Total</td><td class="r"><b>${money(l.reduce((a, o) => a + totals(o.data).base, 0))}</b></td></tr>`,
   });
   $('[data-act=no]', el).onclick = () => newOrder({ project_id: p.id });
+  const sb = $('[data-act=sub]', el); if (sb) sb.onclick = () => subcontractFromQuote(p.id);
   const fq = $('[data-act=fq]', el); if (fq) fq.onclick = () => (quotes.length === 1 ? ordersFromQuote(quotes[0]) : menuSheet('Quel devis ?', quotes.map((q) => ({ label: `${q.number} · ${q.data.title || ''}`, run: () => ordersFromQuote(q) }))));
 }
 async function tabPInvoices(p, el, contacts) {
