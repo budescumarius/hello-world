@@ -6,6 +6,8 @@
 //  - après les résultats : répond en citant le PREMIER montant trouvé dans le résultat (doit être vérifié comme exact) ;
 //  - question contenant « INVENTE » : cite un montant absent des données (doit être signalé) ;
 //  - sans outils (commentaire du rapport) : cite le solde total du rapport.
+// clé révoquée : réponse exacte de l'API (401 authentication_error)
+if (($_SERVER['HTTP_X_API_KEY'] ?? '') === 'cle-revoquee') { file_put_contents(sys_get_temp_dir() . '/claude_mock.log', json_encode(['refus' => true]) . "\n", FILE_APPEND); http_response_code(401); header('Content-Type: application/json'); echo json_encode(['type' => 'error', 'error' => ['type' => 'authentication_error', 'message' => 'invalid x-api-key'], 'request_id' => 'req_fictif']); exit; }
 $raw = (string)file_get_contents('php://input'); $req = json_decode($raw, true) ?: [];
 // journal : outils proposés et présence éventuelle d'un IBAN complet dans la requête (ne doit pas arriver pour le rapport)
 file_put_contents(sys_get_temp_dir() . '/claude_mock.log', json_encode(['path' => $_SERVER['REQUEST_URI'], 'tools' => array_column($req['tools'] ?? [], 'name'), 'n' => count($req['messages'] ?? []), 'iban' => (bool)preg_match('/BE\d{14}/', $raw)]) . "\n", FILE_APPEND);

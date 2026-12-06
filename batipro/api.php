@@ -9,6 +9,7 @@ require __DIR__ . '/pilotage/guard.php'; // PILOTAGE étape 1 : protection de l'
 
 set_exception_handler(function (Throwable $e) {
     error_log('[batipro] ' . $e);
+    if (function_exists('ai_is_api_error') && ai_is_api_error($e)) fail(503, ai_note_error($e)); // IA (Claude) : message clair
     fail(500, 'Erreur serveur : ' . ($e instanceof PDOException ? 'base de données' : $e->getMessage()));
 });
 
@@ -153,11 +154,12 @@ switch ($seg[0] ?? '') {
         // le super-administrateur entré dans une autre firme apparaît aussi (auteur de ses modifications)
         if (!in_array($u['id'], array_column($users, 'id'), true)) $users[] = ['id' => $u['id'], 'name' => $u['name'], 'email' => $u['email'], 'role' => 'admin', 'active' => 0, 'color' => $u['color'], 'last_login' => null];
         $settings = [];
-        foreach (q('SELECT k, v FROM settings WHERE company_id = ?', [cid()])->fetchAll() as $r) if (!in_array($r['k'], ['vapid', 'backup', 'sub', 'saas', 'legal'], true)) $settings[$r['k']] = json_decode($r['v'], true);
+        foreach (q('SELECT k, v FROM settings WHERE company_id = ?', [cid()])->fetchAll() as $r) if (!in_array($r['k'], ['vapid', 'backup', 'sub', 'saas', 'legal', 'ai_fail'], true)) $settings[$r['k']] = json_decode($r['v'], true);
         // le mot de passe SMTP ne quitte jamais le serveur
         if (isset($settings['smtp']) && is_array($settings['smtp'])) { $settings['smtp']['hasPass'] = !empty($settings['smtp']['pass']); unset($settings['smtp']['pass']); }
         if (isset($settings['peppolap']) && is_array($settings['peppolap'])) { $settings['peppolap']['hasKey'] = !empty($settings['peppolap']['key']); unset($settings['peppolap']['key']); }
         if (isset($settings['ai']) && is_array($settings['ai'])) { $settings['ai']['hasKey'] = !empty($settings['ai']['key']); unset($settings['ai']['key']); }
+        try { $aip = ai_paused(); if ($aip) $settings['aiPause'] = (string)($aip['msg'] ?? ''); } catch (Throwable $e) { /* sans effet */ }
         $firm = q('SELECT id, name FROM companies WHERE id = ?', [cid()])->fetch() ?: ['id' => cid(), 'name' => ''];
         if (is_field($u)) {
             // espace terrain : uniquement ce qui sert à afficher les documents et les noms du bureau
@@ -1048,8 +1050,9 @@ switch ($seg[0] ?? '') {
             require_once __DIR__ . '/vendor/autoload.php';
             try {
                 $r = (new \Anthropic\Client(apiKey: ai_key(), baseUrl: ai_base_url()))->messages->create(maxTokens: 64, messages: [['role' => 'user', 'content' => 'Réponds juste : OK']], model: AI_MODEL, outputConfig: ['effort' => 'low']);
+                ai_unpause();
                 out(['ok' => true, 'model' => $r->model]);
-            } catch (Throwable $e) { fail(502, 'Test impossible : ' . $e->getMessage()); }
+            } catch (Throwable $e) { fail(502, 'Test impossible : ' . (ai_is_api_error($e) ? ai_note_error($e) : $e->getMessage())); }
         }
         fail(404, 'Route inconnue');
 

@@ -167,7 +167,8 @@ function aiSettings(page) {
     { name: 'key', label: 'Clé API Anthropic', type: 'password', placeholder: s.hasKey ? '•••••••• (inchangée)' : 'sk-ant-…', cls: 'full' },
     ...(platform ? [{ name: 'ownOnly', label: 'Réserver cette clé à ma firme (sinon elle sert aussi aux firmes sans clé)', type: 'check', cls: 'full' }] : []),
   ];
-  page.innerHTML = `<div class="card"><div class="card-h"><h3>Assistant IA</h3>${S.ai ? badge('Actif', '#2f9e44') : badge('Inactif', '#868e96')}</div>
+  page.innerHTML = `<div class="card"><div class="card-h"><h3>Assistant IA</h3>${S.settings.aiPause ? badge('Clé refusée', '#e03131') : S.ai ? badge('Actif', '#2f9e44') : badge('Inactif', '#868e96')}</div>
+    ${S.settings.aiPause ? `<div class="alert bad" data-aipause><b>🔑 ${esc(S.settings.aiPause)}</b><br>Créez une nouvelle clé sur console.anthropic.com (Settings › API keys), collez-la ci-dessous, puis « Tester la connexion ». Le tri des e-mails reprend automatiquement.</div>` : ''}
     <form>${fieldsGrid(fields, { key: '', ownOnly: !!s.ownOnly })}<div class="btns"><button class="btn primary" type="submit">Enregistrer</button><button class="btn" type="button" data-test ${s.hasKey || S.ai ? '' : 'disabled'}>Tester</button>${s.hasKey ? '<button class="btn danger ghost" type="button" data-clear>Retirer la clé</button>' : ''}</div></form></div>
     <div class="card"><div class="card-h"><h3>Comment ça marche</h3></div><ol class="steps">
       <li>Créez une clé sur <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a> (Settings › API keys) et ajoutez du crédit : l'assistant est facturé à l'usage par Anthropic.</li>
@@ -182,6 +183,6 @@ function aiSettings(page) {
   const cl = $('[data-clear]', page); if (cl) cl.onclick = async () => { if (confirm('Retirer la clé API ?')) { await save({ key: '', clearKey: true }); toast('Clé retirée'); } };
   $('[data-test]', page).onclick = async (e) => {
     const b = e.currentTarget; b.disabled = true;
-    try { const r = await api('POST', 'ai/test'); toast(`Connexion réussie (${r.model})`, 4000); } catch (err) { toast(err.message, 8000); } finally { b.disabled = false; }
+    try { const r = await api('POST', 'ai/test'); toast(`Connexion réussie (${r.model})`, 4000); if (S.settings.aiPause) { delete S.settings.aiPause; render(); } } catch (err) { toast(err.message, 8000); } finally { b.disabled = false; }
   };
 }

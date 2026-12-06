@@ -150,6 +150,29 @@ T::test('jeton expiré : renouvelé automatiquement', function () use ($admin, $
     [$c, $r] = $admin->req('POST', 'pilot/mail/sync'); T::eq(200, $c); T::eq([], $r['errors'], json_encode($r['errors']));
     T::ok((bool)array_filter($glog(), fn($x) => str_ends_with($x['p'], '/token') && str_contains($x['body'], 'grant_type=refresh_token')), 'renouvellement');
 });
+T::test('clé API Claude révoquée : e-mails relevés quand même, message clair, tri IA en pause (pas « relève échouée »), reprise avec une nouvelle clé', function () use ($admin) {
+    $keep = db()->query("SELECT id, state, analyzed_at FROM pil_mail_msgs WHERE folder = 'in' ORDER BY id LIMIT 2")->fetchAll();
+    $ids = implode(',', array_map(fn($r) => (int)$r['id'], $keep));
+    db()->exec("UPDATE pil_mail_msgs SET state = 'nouveau', analyzed_at = NULL WHERE id IN ($ids)");
+    $admin->req('PUT', 'settings', ['ai' => ['key' => 'cle-revoquee']]);
+    shell_exec('docker exec bp-test-web sh -c "> /tmp/claude_mock.log"');
+    try {
+        [$c, $r] = $admin->req('POST', 'pilot/mail/sync'); T::eq(200, $c);
+        T::eq(1, count($r['errors']), json_encode($r['errors'], JSON_UNESCAPED_UNICODE));
+        T::ok(str_contains($r['errors'][0], 'Clé API Claude refusée') && !str_contains($r['errors'][0], 'Exception'), $r['errors'][0]);
+        T::eq(0, (int)db()->query('SELECT COUNT(*) FROM pil_mail_accounts WHERE last_error IS NOT NULL')->fetchColumn(), 'la boîte n\'est pas en échec');
+        T::ok(!empty($r['results']), 'relève faite');
+        [, $b] = $admin->req('GET', 'pilot/mail/brief'); T::ok(str_contains((string)$b['aiPause'], 'Paramètres → Assistant IA'), (string)($b['aiPause'] ?? 'null'));
+        [, $bs] = $admin->req('GET', 'bootstrap'); T::ok(!empty($bs['settings']['aiPause']) && !isset($bs['settings']['ai_fail']), 'paramètres : signalé, sans l\'empreinte de la clé');
+        [$c, $r] = $admin->req('POST', 'pilot/mail/sync'); T::eq(200, $c);
+        $n = substr_count((string)shell_exec('docker exec bp-test-web cat /tmp/claude_mock.log'), '"refus"');
+        T::eq(1, $n, 'clé refusée : plus aucun appel à l\'IA tant qu\'elle n\'est pas changée');
+        [$c, $t] = $admin->req('POST', 'ai/test'); T::eq(502, $c); T::ok(str_contains($t['error'], 'Clé API Claude refusée'), $t['error']);
+    } finally { $admin->req('PUT', 'settings', ['ai' => ['key' => 'cle-de-test']]); }
+    [, $b] = $admin->req('GET', 'pilot/mail/brief'); T::eq(null, $b['aiPause'], 'nouvelle clé : reprise automatique');
+    [$c, $r] = $admin->req('POST', 'pilot/mail/sync'); T::eq([], $r['errors'], json_encode($r['errors'], JSON_UNESCAPED_UNICODE));
+    foreach ($keep as $k) db()->prepare('UPDATE pil_mail_msgs SET state = ?, analyzed_at = ? WHERE id = ?')->execute([$k['state'], $k['analyzed_at'], $k['id']]);
+});
 T::test('site de test (config.php : test_mode) : envoi simulé, rien ne part', function () use ($admin, $sent) {
     $mid = (int)db()->query("SELECT id FROM pil_mail_msgs WHERE graph_id = 'AAA2'")->fetchColumn();
     [, $d] = $admin->req('POST', "pilot/mail/msgs/$mid/draft"); T::eq('utilisateur', $d['origin']);

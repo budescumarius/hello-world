@@ -16,6 +16,45 @@ function ai_ready(): bool {
     return PHP_VERSION_ID >= 80100 && is_file(__DIR__ . '/vendor/autoload.php') && ai_key() !== '';
 }
 
+// Erreurs de l'API Claude : un message clair au lieu du texte technique (« Anthropic Authentication Exception … »).
+// Clé refusée ou crédit épuisé : le travail de fond de l'IA (tri des e-mails…) se met en pause, sans bloquer le reste
+// (relève des e-mails, application) ; il reprend seul dès qu'une nouvelle clé est enregistrée (ou une heure plus tard pour le crédit).
+function ai_error_kind(Throwable $e): string {
+    $c = get_class($e); $m = $e->getMessage();
+    if (str_contains($c, 'Authentication') || str_contains($m, 'invalid x-api-key') || preg_match('/"status":\s*401/', $m)) return 'auth';
+    if (stripos($m, 'credit balance') !== false || stripos($m, 'billing') !== false) return 'credit';
+    if (str_contains($c, 'PermissionDenied') || preg_match('/"status":\s*403/', $m)) return 'perm';
+    if (str_contains($c, 'RateLimit') || preg_match('/"status":\s*429/', $m)) return 'rate';
+    if (str_contains($c, 'Overloaded') || str_contains($c, 'InternalServer') || preg_match('/"status":\s*(500|502|503|529)/', $m)) return 'busy';
+    if (str_contains($c, 'Connection') || str_contains($c, 'Timeout')) return 'net';
+    return 'other';
+}
+function ai_is_api_error(Throwable $e): bool { return str_starts_with(get_class($e), 'Anthropic\\'); }
+function ai_error_text(Throwable $e): string {
+    switch (ai_error_kind($e)) {
+        case 'auth': return 'Clé API Claude refusée (invalide, expirée ou supprimée dans la console Anthropic). Un administrateur doit coller une nouvelle clé dans Paramètres → Assistant IA.';
+        case 'credit': return 'Crédit Claude épuisé : rechargez le compte dans la console Anthropic (Plans & Billing). L\'IA reprendra automatiquement.';
+        case 'perm': return 'Cette clé API Claude n\'a pas accès à ce modèle ou à cette fonction : vérifiez la clé dans Paramètres → Assistant IA.';
+        case 'rate': return 'Trop de demandes envoyées à l\'IA en peu de temps : réessayez dans une minute.';
+        case 'busy': return 'Le service IA (Claude) est momentanément surchargé ou indisponible : réessayez dans quelques minutes.';
+        case 'net': return 'Le serveur n\'arrive pas à joindre le service IA (connexion ou délai dépassé) : réessayez plus tard.';
+    }
+    return 'Erreur de l\'assistant IA : ' . mb_substr($e->getMessage(), 0, 200);
+}
+function ai_note_error(Throwable $e): string {
+    $k = ai_error_kind($e); $t = ai_error_text($e);
+    if (in_array($k, ['auth', 'credit', 'perm'], true)) { try { set_setting('ai_fail', ['kind' => $k, 'k' => hash('sha256', ai_key()), 'at' => date('c'), 'msg' => $t]); } catch (Throwable $x) { /* table settings : rien */ } }
+    return $t;
+}
+// IA en pause pour la clé actuelle ? (null = non)
+function ai_paused(): ?array {
+    $f = setting('ai_fail', null);
+    if (!is_array($f) || ($f['k'] ?? '') !== hash('sha256', ai_key())) return null;
+    if (($f['kind'] ?? '') === 'credit' && strtotime((string)($f['at'] ?? '')) < time() - 3600) return null;
+    return $f;
+}
+function ai_unpause(): void { if (setting('ai_fail', null) !== null) q("DELETE FROM settings WHERE company_id = ? AND k = 'ai_fail'", [cid()]); }
+
 // Clé de la firme, sinon celle de la plateforme (firme 1)
 function ai_key(): string {
     $own = setting('ai', []) ?: [];

@@ -284,6 +284,11 @@ function pil_mail_ai_tool(): array {
 }
 function pil_mail_analyze(array $acc, array $me, int $max = 10): array {
     if (!pil_ai_ready()) return ['analyzed' => 0, 'ai' => false];
+    if ($p = ai_paused()) return ['analyzed' => 0, 'ai' => false, 'ai_error' => (string)($p['msg'] ?? '')];
+    try { return pil_mail_analyze_run($acc, $me, $max); }
+    catch (Throwable $e) { if (!ai_is_api_error($e)) throw $e; error_log('[pilotage mail] IA : ' . $e->getMessage()); return ['analyzed' => 0, 'ai' => false, 'ai_error' => ai_note_error($e)]; }
+}
+function pil_mail_analyze_run(array $acc, array $me, int $max): array {
     $rows = q("SELECT * FROM pil_mail_msgs WHERE account_id = ? AND folder = 'in' AND analyzed_at IS NULL AND state = 'nouveau' ORDER BY at DESC LIMIT " . (int)$max, [$acc['id']])->fetchAll();
     if (!$rows) return ['analyzed' => 0, 'ai' => true];
     $projects = array_map(fn($p) => ['id' => (int)$p['id'], 'nom' => $p['data']['name'] ?? '', 'ville' => $p['data']['city'] ?? '', 'adresse' => $p['data']['address'] ?? ''],
@@ -377,7 +382,7 @@ function pil_mail_brief(array $me, string $today): array {
     $new = array_values(array_filter($msgs, fn($m) => $m['state'] === 'nouveau'));
     return ['accounts' => pil_mail_accounts($me), 'todo' => $todo, 'waiting' => $waiting, 'drafts' => $drafts, 'info' => array_slice($info, 0, 60), 'new' => array_slice($new, 0, 60),
         'counts' => ['todo' => count($todo), 'waiting' => count($waiting), 'drafts' => count($drafts), 'info' => count($info), 'new' => count($new), 'urgent' => count(array_filter($todo, fn($m) => ($m['analysis']['urgence'] ?? '') === 'haute'))],
-        'ai' => pil_ai_ready(), 'configured' => pil_mail_ready(), 'folders' => pil_mail_folders($me)];
+        'ai' => pil_ai_ready(), 'aiPause' => pil_ai_ready() && ($p = ai_paused()) ? (string)($p['msg'] ?? '') : null, 'configured' => pil_mail_ready(), 'folders' => pil_mail_folders($me)];
 }
 
 /** Dossiers de chaque boîte (comme dans Outlook) : réception (non lus), envoyés, publicité rangée. */
@@ -701,6 +706,7 @@ function pil_mail_route(string $method, array $seg, array $me): void {
             try { $s = pil_mail_sync($acc, !empty(body()['deep']));
                 $an = microtime(true) - $t0 > ($quick ? 15 : 90) ? ['analyzed' => 0] : pil_mail_analyze(q('SELECT * FROM pil_mail_accounts WHERE id = ?', [$acc['id']])->fetch(), $me, $quick ? 4 : 15);
                 $t = 0; try { $t = pil_mail_tidy(q('SELECT * FROM pil_mail_accounts WHERE id = ?', [$acc['id']])->fetch()); } catch (Throwable $e) { $errs[] = $acc['email'] . ' : rangement – ' . $e->getMessage(); }
+                if (!empty($an['ai_error']) && !in_array($an['ai_error'], $errs, true)) $errs[] = $an['ai_error'];
                 $res[] = ['email' => $acc['email']] + $s + $an + ['ranges' => $t]; }
             catch (Throwable $e) { $errs[] = $acc['email'] . ' : ' . $e->getMessage(); q('UPDATE pil_mail_accounts SET last_error = ? WHERE id = ?', [mb_substr($e->getMessage(), 0, 500), $acc['id']]); }
         }
