@@ -359,7 +359,7 @@ route('quote', async (id) => {
   const page = layout({ active: 'quotes', icon: 'calc', title: d.estimate ? `Estimatif ${q.number}` : d.avenantOf ? `Avenant n° ${d.avenantNo} · ${q.number}` : `Devis ${q.number}`, back: parent ? `#/quote/${parent.id}` : pr ? `#/project/${pr.id}/quotes` : '#/quotes',
     sub: `${d.estimate ? st(EST_ST, d.estStatus || 'brouillon') : st(QST, d.status)}${d.fromEstimate ? ` <small class="muted">depuis l'estimatif ${esc(d.fromEstimate.number)} de ${esc(userName(+d.fromEstimate.by))}</small>` : ''}${parent ? ` <a class="muted" href="#/quote/${parent.id}">au devis ${esc(parent.number)}</a>` : ''} <span class="muted" data-saved></span>`,
     actions: `<a class="btn" href="#/print/quote/${q.id}">${I.print} PDF</a><button class="btn" data-act="more">${I.more} Actions</button>` });
-  const inv = invoices.filter((i) => +i.data.quoteId === q.id);
+  const inv = invoices.filter((i) => invOfQuotes(i, [q.id]));
   page.innerHTML = `<div class="card doc-head" data-act="head">
       <div><small class="muted">Objet</small><b>${esc(d.title || '—')}</b></div>
       <div><small class="muted">Client</small><b>${c ? `<a href="#/contact/${c.id}">${esc(contactName(c))}</a>` : '<span class="late">À définir</span>'}</b></div>
@@ -379,7 +379,7 @@ route('quote', async (id) => {
   drawTot();
   $('[data-act=head]').onclick = (e) => { if (!e.target.closest('a')) quoteHead(q, contacts, projects, render); };
   const nav = $('[data-newav]'); if (nav) nav.onclick = async () => { await save.flush(); createAvenant(q); };
-  const gea = $('[data-goea]'); if (gea) gea.onclick = async () => { await save.flush(); const prev = (await db.list('invoice')).filter((i) => +i.data.quoteId === parent.id); progressInvoice(parent, prev, { project_id: parent.project_id, data: { quoteId: parent.id, clientId: parent.data.clientId, reverse: !!parent.data.reverse, title: parent.data.title } }); };
+  const gea = $('[data-goea]'); if (gea) gea.onclick = async () => { await save.flush(); const prev = (await db.list('invoice')).filter((i) => invOfQuotes(i, [parent.id])); progressInvoice(parent, prev, { project_id: parent.project_id, data: { quoteId: parent.id, clientId: parent.data.clientId, reverse: !!parent.data.reverse, title: parent.data.title } }); };
   $$('[data-st]').forEach((b) => {
     b.onclick = async () => {
       await save.flush();
@@ -522,11 +522,11 @@ async function invoiceFromQuote(q) {
       { label: 'Facturer cet avenant à part', run: () => invoiceFromQuote({ ...q, _direct: true }) },
     ]);
   }
-  const prev = (await db.list('invoice')).filter((i) => +i.data.quoteId === q.id);
+  const prev = (await db.list('invoice')).filter((i) => invOfQuotes(i, [q.id]));
   const d = q.data; const disc = discPct(d) / 100; const qt = totals(d);
   const base = { project_id: q.project_id, data: { quoteId: q.id, clientId: d.clientId, reverse: !!d.reverse, title: d.title } };
   const many = qt.vats.length > 1;
-  const prevBase = (list) => { const m = {}; for (const i of list) for (const v of totals(i.data).vats) m[v.rate] = r2((m[v.rate] || 0) + v.base * (i.data.kind === 'avoir' ? 1 : 1)); return m; };
+  const prevBase = (list) => { const m = {}; for (const i of list) for (const [rate, v] of Object.entries(invBaseFor(i, q.id))) m[rate] = r2((m[rate] || 0) + v); return m; };
   const disco = (l) => (l.kind === 'item' ? { ...l, id: lid(), price: r2(num(l.price) * (1 - disc)) } : { ...l, id: lid() });
   const mk = (data) => newInvoice({ ...base, data: { ...base.data, ...data } });
   menuSheet(`Facturer le devis ${q.number}${prev.length ? ` (${prev.length} facture(s) existante(s))` : ''}`, [
@@ -656,14 +656,33 @@ async function historyFromOtherApp(q, prev, base) {
 }
 
 // ---------------------------------------------------------------- États d'avancement
-// Pourcentage cumulé déjà facturé pour chaque ligne du devis (hors facture `exceptId`)
-function prevProgress(list, lineId, exceptId) {
+// Devis d'une facture : un seul (quoteId) ou plusieurs (état d'avancement regroupant plusieurs devis : quoteIds)
+const invQuoteIds = (i) => ((i.data.quoteIds || []).length ? i.data.quoteIds.map(Number) : i.data.quoteId ? [+i.data.quoteId] : []);
+const invOfQuotes = (i, ids) => invQuoteIds(i).some((x) => ids.map(Number).includes(x));
+// clé d'une ligne dans un état : son id dans un état d'un seul devis, « devis:ligne » dans un état qui en regroupe plusieurs
+const eaKey = (inv, qid, raw) => (invQuoteIds(inv).length > 1 ? `${qid}:${raw}` : raw);
+// Pourcentage cumulé déjà facturé pour une ligne `raw` du devis `qid` (hors facture `exceptId`), états d'un ou de plusieurs devis
+function prevProgress(list, raw, exceptId, qid) {
   let m = 0;
   for (const i of list) {
     if (i.id === exceptId || i.data.kind !== 'situation') continue;
-    const r = (i.data.progressRows || []).find((x) => x.lineId === lineId);
-    m = Math.max(m, r ? num(r.cum) : num((i.data.progress || {})[lineId]));
+    if (qid && invQuoteIds(i).length && !invQuoteIds(i).includes(+qid)) continue;
+    const key = qid ? eaKey(i, qid, raw) : raw;
+    const r = (i.data.progressRows || []).find((x) => x.lineId === key);
+    m = Math.max(m, r ? num(r.cum) : num((i.data.progress || {})[key]));
   }
+  return m;
+}
+// Part d'une facture qui revient au devis `qid` (état regroupant plusieurs devis : ses postes + sa part des déductions), HT par taux
+function invBaseFor(i, qid) {
+  const ids = invQuoteIds(i);
+  if (ids.length <= 1) { const m = {}; for (const v of totals(i.data).vats) m[v.rate] = r2((m[v.rate] || 0) + v.base); return m; }
+  const own = (l) => String(l.srcId || '').startsWith(`${qid}:`);
+  const items = (i.data.lines || []).filter((l) => l.kind === 'item');
+  const gross = (ls) => ls.reduce((a, l) => a + r2(num(l.qty) * num(l.price)), 0);
+  const work = items.filter((l) => l.srcId); const all = gross(work); const mine = gross(work.filter(own));
+  const share = all ? mine / all : 0; const m = {};
+  for (const l of items) { const v = r2(num(l.qty) * num(l.price)) * (l.srcId ? (own(l) ? 1 : 0) : share); m[num(l.vat)] = r2((m[num(l.vat)] || 0) + v); }
   return m;
 }
 // ---------------------------------------------------------------- Avenants (travaux en plus ou en moins après l'acceptation du devis)
@@ -709,19 +728,30 @@ function acompteState(list, exceptId) {
 }
 
 // existing : facture d'avancement en brouillon à modifier
-async function progressInvoice(q, prev, base, existing) {
+// extraQuotes : autres devis acceptés du chantier facturés dans le même état d'avancement (un chapitre par devis)
+async function progressInvoice(q, prev, base, existing, extraQuotes = []) {
   q = await fullOf('quote', q); prev = await fullList('invoice', prev); if (existing) existing = await fullOf('invoice', existing);
   const d = q.data;
-  // marché = devis + avenants acceptés (chaque avenant : un chapitre « Avenant n° … », sa remise propre)
-  const src = await marketLines(q);
+  let qs = [q];
+  if (existing && (existing.data.quoteIds || []).length > 1) qs = await Promise.all(existing.data.quoteIds.map((x) => (+x === q.id ? q : db.get('quote', +x))));
+  else if (extraQuotes.length) qs = [q, ...(await Promise.all(extraQuotes.map((x) => fullOf('quote', x))))];
+  const multi = qs.length > 1;
+  // marché = devis + avenants acceptés (chaque avenant : un chapitre « Avenant n° … », sa remise propre) ; plusieurs devis : un chapitre par devis
+  const src = [];
+  for (const qq of qs) {
+    const ls = await marketLines(qq);
+    if (!multi) { ls.forEach((l) => src.push({ ...l, _q: qq.id, _raw: l.id })); continue; }
+    src.push({ id: `q${qq.id}`, kind: 'title', desc: `Devis ${qq.number || ''}${qq.data.title ? ` – ${qq.data.title}` : ''}`, _q: qq.id, _raw: `q${qq.id}`, _head: true });
+    ls.forEach((l) => src.push({ ...l, ...(l.kind === 'title' ? { level: 2 } : {}), _q: qq.id, _raw: l.id, id: `${qq.id}:${l.id}` }));
+  }
   const old = existing ? existing.data.progressRows || [] : [];
   // dernier mode de saisie de chaque ligne (en % ou en quantité) : repris d'un état à l'autre
-  const lastMode = (lineId) => { const sits = prev.filter((i) => i.data.kind === 'situation' && (!existing || i.id !== existing.id)).sort((a, b) => num(b.data.situationNo) - num(a.data.situationNo)); for (const i of sits) { const r = (i.data.progressRows || []).find((x) => x.lineId === lineId); if (r && r.mode) return r.mode; } return 'pct'; };
-  const rows = src.map((l) => (l.kind === 'title' ? { lineId: l.id, kind: 'title', level: tlevel(l), desc: l.desc, ...(l.no ? { no: l.no } : {}), ...(l.avenant ? { avenant: l.avenant } : {}) } : {
-    lineId: l.id, kind: 'item', desc: l.desc, ...(l.no ? { no: l.no } : {}), unit: l.unit, vat: num(l.vat), type: l.type, qty: num(l.qty), price: r2(num(l.price) * (1 - num(l._disc))),
-    prev: prevProgress(prev, l.id, existing && existing.id), ...(l.avenant ? { avenant: l.avenant } : {}),
+  const lastMode = (qid, raw) => { const sits = prev.filter((i) => i.data.kind === 'situation' && (!existing || i.id !== existing.id) && (!invQuoteIds(i).length || invQuoteIds(i).includes(+qid))).sort((a, b) => num(b.data.situationNo) - num(a.data.situationNo)); for (const i of sits) { const r = (i.data.progressRows || []).find((x) => x.lineId === eaKey(i, qid, raw)); if (r && r.mode) return r.mode; } return 'pct'; };
+  const rows = src.map((l) => (l.kind === 'title' ? { lineId: l.id, kind: 'title', level: l._head ? 1 : tlevel(l), desc: l.desc, ...(l.no && !multi ? { no: l.no } : {}), ...(l.avenant ? { avenant: l.avenant } : {}), ...(multi ? { quoteId: l._q } : {}) } : {
+    lineId: l.id, kind: 'item', desc: l.desc, ...(l.no && !multi ? { no: l.no } : {}), unit: l.unit, vat: num(l.vat), type: l.type, qty: num(l.qty), price: r2(num(l.price) * (1 - num(l._disc))),
+    prev: prevProgress(prev, l._raw, existing && existing.id, l._q), ...(l.avenant ? { avenant: l.avenant } : {}), ...(multi ? { quoteId: l._q } : {}), _q: l._q, _raw: l._raw,
   }));
-  rows.forEach((r) => { if (r.kind === 'item') { const o = old.find((x) => x.lineId === r.lineId); r.cum = o ? num(o.cum) : r.prev; r.mode = o && o.mode ? o.mode : lastMode(r.lineId); } });
+  rows.forEach((r) => { if (r.kind === 'item') { const o = old.find((x) => x.lineId === r.lineId); r.cum = o ? num(o.cum) : r.prev; r.mode = o && o.mode ? o.mode : lastMode(r._q, r._raw); } });
   // numéro suivant (un état repris d'un autre logiciel peut porter le n° 2, 3…)
   const n = existing ? existing.data.situationNo : Math.max(0, ...prev.filter((i) => i.data.kind === 'situation').map((i) => num(i.data.situationNo) || 1)) + 1;
   const ac = acompteState(prev, existing && existing.id);
@@ -732,9 +762,10 @@ async function progressInvoice(q, prev, base, existing) {
   const avIn = avAll.filter((x) => x.data.status === 'accepte');
   const avInfo = avAll.length ? `<p class="muted sm">${avIn.length ? `Avenants inclus : ${avIn.map((x) => `n° ${esc(x.data.avenantNo)} (${money(totals(x.data).base)})`).join(', ')}.` : ''}${avWait.length ? ` <span class="late">Pas encore accepté${avWait.length > 1 ? 's' : ''}, donc pas inclus : ${avWait.map((x) => `<a href="#/quote/${x.id}" data-close>avenant n° ${esc(x.data.avenantNo)}</a>`).join(', ')}.</span>` : ''}</p>` : '';
   const amt = (r, pct) => r2(r.qty * r.price * pct / 100);
-  const m = modal(`${mhead(`État d'avancement n° ${n} (EA${n}) – devis ${q.number}`)}<div class="m-body">
+  const m = modal(`${mhead(`État d'avancement n° ${n} (EA${n}) – ${multi ? `devis ${qs.map((x) => x.number).join(' + ')}` : `devis ${q.number}`}`)}<div class="m-body">
+    ${multi ? `<div class="hint-box">Un seul état d'avancement pour <b>${qs.length} devis</b> (un chapitre par devis) : marché total ${money(qs.reduce((a, x) => a + totals(x.data).base, 0))} HT. Chaque devis garde son propre cumul.</div>` : ''}
     <p class="muted">Encodez ce que vous avez <b>avancé depuis l'état précédent</b> (en % ou en quantité) : le cumul total et ce qui reste se calculent tout seuls. Ex. : EA1 15 % → cumul 15 %, reste 85 % ; EA2 + 10 % → cumul 25 %, reste 75 %. Sur un chapitre, le % s'applique à toutes ses lignes.</p>
-    <div class="btns"><button class="btn sm" data-all="100">Tout terminer (cumul 100 %)</button><button class="btn sm" data-all="prev">Tout à 0 % pour cet état</button>${d.avenantOf ? '' : `<span class="grow"></span><button class="btn sm" data-addav>${I.plus} Ajouter un avenant</button>`}</div>
+    <div class="btns"><button class="btn sm" data-all="100">Tout terminer (cumul 100 %)</button><button class="btn sm" data-all="prev">Tout à 0 % pour cet état</button>${d.avenantOf || multi ? '' : `<span class="grow"></span><button class="btn sm" data-addav>${I.plus} Ajouter un avenant</button>`}</div>
     ${avInfo}
     <div class="pg-list">
     ${rows.map((r, i) => (r.kind === 'title'
@@ -832,7 +863,7 @@ async function progressInvoice(q, prev, base, existing) {
     const dedNow = dedLines.reduce((a, l) => a - l.price, 0);
     const restPct = ac.advTotal ? Math.max(0, Math.round(((ac.advTotal - ac.doneTotal - dedNow) / ac.advTotal) * 100)) : 0;
     const extra = {
-      kind: 'situation', situationNo: n, ref: `EA${n}`, progressRows: rows.map((r) => ({ ...r })), lines, ...(!existing && ui.eaOrient ? { orient: ui.eaOrient } : {}),
+      kind: 'situation', situationNo: n, ref: `EA${n}`, progressRows: rows.map(({ _q, _raw, ...r }) => ({ ...r })), lines, ...(multi ? { quoteIds: qs.map((x) => x.id), quoteId: q.id } : {}), ...(!existing && ui.eaOrient ? { orient: ui.eaOrient } : {}),
       deductMode: ac.advTotal ? $('[name=dmode]', m.el).value : null, deductAmount: ac.advTotal ? num($('[name=damount]', m.el).value) : null, deductPct: ac.advTotal ? num($('[name=dpct]', m.el).value) : null,
       docNote: ac.advTotal ? `Acompte - reste à déduire ${restPct}%` : (existing ? existing.data.docNote : ''),
       // un état modifié après l'envoi doit être renvoyé au client pour approbation
@@ -1157,9 +1188,31 @@ route('order', async (id) => {
 async function newProgress(projectId) {
   const quotes = (await db.list('quote')).filter((q) => q.data.status === 'accepte' && (!projectId || +q.project_id === +projectId));
   if (!quotes.length) return toast(projectId ? 'Aucun devis accepté sur ce chantier' : 'Aucun devis accepté : l\'état d\'avancement se fait sur un devis accepté', 4500);
-  const start = async (q) => { const prev = (await db.list('invoice')).filter((i) => +i.data.quoteId === q.id); progressInvoice(q, prev, { project_id: q.project_id, data: { quoteId: q.id, clientId: q.data.clientId, reverse: !!q.data.reverse, title: q.data.title } }); };
+  const start = async (q, more = []) => {
+    const ids = [q.id, ...more.map((x) => x.id)];
+    const prev = (await db.list('invoice')).filter((i) => invOfQuotes(i, ids));
+    const title = more.length ? (byId(await db.list('project'), q.project_id) || { data: {} }).data.name || q.data.title : q.data.title;
+    progressInvoice(q, prev, { project_id: q.project_id, data: { quoteId: q.id, clientId: q.data.clientId, reverse: !!q.data.reverse, title } }, null, more);
+  };
   if (quotes.length === 1) return start(quotes[0]);
-  menuSheet('Sur quel devis ?', quotes.map((q) => ({ label: `${q.number} · ${q.data.title || ''} (${money(totals(q.data).base)} HT)`, icon: 'calc', run: () => start(q) })));
+  // un avenant accepté est déjà compris dans l'état de son devis
+  const list = quotes.filter((q) => !q.data.avenantOf || !quotes.some((x) => x.id === +q.data.avenantOf));
+  if (list.length === 1) return start(list[0]);
+  const m = modal(`${mhead('État d\'avancement : quels devis ?')}<div class="m-body"><p class="muted">Cochez un ou <b>plusieurs devis acceptés</b> : ils seront facturés dans <b>un seul état d'avancement</b> (un chapitre par devis, chaque devis garde son propre cumul). Les avenants acceptés sont compris dans leur devis.</p>
+    <div class="rows">${list.map((q, i) => `<label class="row chk"><input type="checkbox" data-q="${i}" ${i === 0 ? 'checked' : ''}><span class="grow"><b>${esc(q.number || '')}</b> · ${esc(q.data.title || '')}${q.data.avenantOf ? ' <small class="badge-av">Avenant</small>' : ''}</span><b>${money(totals(q.data).base)} HT</b></label>`).join('')}</div>
+    <div class="btns"><button type="button" class="btn sm" data-allq>Tout cocher</button></div></div>
+    <div class="m-foot"><span data-qsum class="muted"></span><span class="grow"></span><button class="btn" data-close>Annuler</button><button class="btn primary" data-ok>Créer l'état d'avancement</button></div>`);
+  const picked = () => list.filter((q, i) => $(`[data-q="${i}"]`, m.el).checked);
+  const sum = () => { const p = picked(); $('[data-qsum]', m.el).textContent = p.length ? `${p.length} devis · marché ${money(p.reduce((a, q) => a + totals(q.data).base, 0))} HT` : 'Aucun devis coché'; };
+  $$('[data-q]', m.el).forEach((c) => { c.onchange = sum; });
+  $('[data-allq]', m.el).onclick = () => { $$('[data-q]', m.el).forEach((c) => { c.checked = true; }); sum(); };
+  $('[data-ok]', m.el).onclick = () => {
+    const p = picked(); if (!p.length) return toast('Cochez au moins un devis');
+    if (new Set(p.map((q) => +q.data.clientId || 0)).size > 1) return toast('Ces devis ont des clients différents : un état d\'avancement est adressé à un seul client', 5000);
+    if (new Set(p.map((q) => !!q.data.reverse)).size > 1) return toast('Ces devis n\'ont pas le même régime de TVA (autoliquidation) : faites un état par devis', 5000);
+    m.close(); start(p[0], p.slice(1));
+  };
+  sum();
 }
 async function progressList(el, projectId) {
   const [invoices, contacts, projects, quotes] = await Promise.all([db.list('invoice', projectId ? { project: projectId } : undefined), db.list('contact'), db.list('project'), db.list('quote')]);
@@ -1168,13 +1221,13 @@ async function progressList(el, projectId) {
   const stOf = (i) => (isEA(i) ? invDisp(i).k : 'facture');
   dataTable(el, {
     rows, state: ui[`tbl_ea${projectId ? 'p' : ''}`] || (ui[`tbl_ea${projectId ? 'p' : ''}`] = { sort: -2 }), toolbar,
-    search: (i) => [i.data.ref, i.number, contactName(byId(contacts, i.data.clientId)), (byId(projects, i.project_id) || { data: {} }).data.name, (byId(quotes, i.data.quoteId) || {}).number].join(' '),
+    search: (i) => [i.data.ref, i.number, contactName(byId(contacts, i.data.clientId)), (byId(projects, i.project_id) || { data: {} }).data.name, invQuoteIds(i).map((x) => (byId(quotes, x) || {}).number).join(' ')].join(' '),
     filters: { def: '', options: [['', 'Tous'], ['ea_brouillon', 'À envoyer', '#868e96'], ['ea_envoye', 'À approuver', '#3b5bdb'], ['ea_late', 'Délai passé', '#e8590c'], ['ea_approuve', 'À facturer', '#2f9e44'], ['ea_conteste', 'Contestés', '#e5484d'], ['facture', 'Facturés', '#1c2550']], match: (i, f) => stOf(i) === f },
     columns: [
       { l: 'État', v: (i) => `<b>EA${esc(String(i.data.situationNo || ''))}</b>`, sort: (i) => num(i.data.situationNo) },
       { l: 'Date', v: (i) => fmtDate(i.data.date), sort: (i) => i.data.date },
       ...(projectId ? [] : [{ l: 'Chantier', v: (i) => esc((byId(projects, i.project_id) || { data: {} }).data.name || '') }]),
-      { l: 'Devis', v: (i) => esc((byId(quotes, i.data.quoteId) || {}).number || '') },
+      { l: 'Devis', v: (i) => esc(invQuoteIds(i).map((x) => (byId(quotes, x) || {}).number || '').filter(Boolean).join(' + ')) },
       { l: 'Client', v: (i) => esc(contactName(byId(contacts, i.data.clientId))) },
       { l: 'Cette période HT', cls: 'r', v: (i) => `<b>${money(totals(i.data).base)}</b>`, sort: (i) => totals(i.data).base },
       { l: 'Statut', v: (i) => (isEA(i) ? invDispHtml(i) : `<span class="pst">${badge('Facturé', '#1c2550')}<small class="muted">${esc(i.number || '')}</small></span>`) },

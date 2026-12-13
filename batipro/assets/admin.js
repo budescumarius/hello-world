@@ -132,7 +132,7 @@ route('dashboard', async () => {
     (e) => ({ tone: 'todo', icon: 'download', title: `Vérifier l'achat ${cname(e.data.supplierId) || e.data.desc || ''}`.trim(), sub: 'Reçu ou photo à contrôler', amount: purchTtc(e.data), href: `#/purchase/${e.id}`, act: ['Vérifier', `#/purchase/${e.id}`] }),
     (l) => ({ tone: 'todo', icon: 'download', title: `${l.length} achats à vérifier`, sub: 'Reçus, photos et factures Peppol', href: '#/expenses', act: ['Vérifier', '#/expenses'] }));
   const quotes = all.quote.filter((q) => mine(q));
-  const billed = new Set(all.invoice.map((i) => +i.data.quoteId).filter(Boolean));
+  const billed = new Set(all.invoice.flatMap((i) => invQuoteIds(i)));
   many(quotes.filter((q) => q.data.status === 'accepte' && !billed.has(q.id)), 4, 2,
     (q) => ({ tone: 'go', icon: 'calc', title: `Devis accepté : ${cname(q.data.clientId) || q.data.title || ''}`, sub: `${q.number} · pas encore facturé`, amount: totals(q.data).total, href: `#/quote/${q.id}`, act: ['Facturer', `#/quote/${q.id}`] }),
     (l) => ({ tone: 'go', icon: 'calc', title: `${l.length} devis acceptés à facturer`, sub: 'Acompte ou facture', href: '#/quotes', act: ['Voir', '#/quotes'] }));
