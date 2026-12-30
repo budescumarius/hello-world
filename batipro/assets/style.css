@@ -2419,3 +2419,8 @@ details.card > summary { cursor: pointer; padding: 4px 0; }
 .rd .rd-flags li { margin: 3px 0; }
 .rd-t .rd-g td { background: var(--surface-2); }
 .rd .pay-rest { margin-bottom: 8px; }
+/* Ranger la bibliothèque : une option par ligne, case à gauche, texte à droite */
+.lib-opt { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
+.lib-opt input { margin-top: 3px; flex: none; }
+.lib-opt > span { display: block; line-height: 1.4; }
+.lib-opt small { display: block; margin-top: 4px; }
