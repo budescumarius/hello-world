@@ -31,7 +31,7 @@ async function editArticle(a, preset = {}) {
       { name: 'price', label: 'Prix de vente HT', type: 'money' },
       { name: 'vat', label: 'TVA', type: 'select', options: vatOptions(d.vat) },
     ], d)}
-    ${(d.priceHist || []).length ? `<div class="section-t">Prix d'achat payés (factures)</div><div class="ph-list">${[...d.priceHist].reverse().map((h) => { const sp = byId(contacts, h.s); return `<div><span>${fmtDate(h.d)}${sp ? ` · ${esc(sp.data.company || sp.data.name || '')}` : ''}</span>${h.e ? `<a href="#/purchase/${h.e}" data-close>facture</a>` : '<span></span>'}<b>${money(h.p)}</b></div>`; }).join('')}</div>` : ''}
+    ${isChef() ? '' : `<div class="section-t">Prix d'achat payés (factures fournisseurs)</div><div class="ph-list" data-bp><div class="muted sm">Recherche…</div></div>`}
     <datalist id="cats">${cats.map((x) => `<option value="${esc(x)}">`).join('')}</datalist><datalist id="units">${UNITS.map((u) => `<option value="${u}">`).join('')}</datalist>
   </form><div class="m-foot">${a ? `<button class="btn danger ghost" data-del>${I.trash} Supprimer</button>` : ''}<span class="grow"></span><button class="btn" data-close>Annuler</button><button class="btn primary" data-save>Enregistrer</button></div>`, { wide: true });
   const f = $('form', m.el); const E = f.elements;
@@ -84,13 +84,29 @@ async function editArticle(a, preset = {}) {
     ev.target.textContent = `${money(moRate())}/h`; recalc(); toast('Coût horaire enregistré pour tous les ouvrages', 2500);
   };
   drawComp(); if (d.kind === 'ouvrage') recalc();
+  // prix d'achat des factures qui ressemblent à la désignation : repris comme déboursé en un clic
+  const bpBox = $('[data-bp]', m.el);
+  const bpLoad = async () => {
+    if (!bpBox) return;
+    const qn = (E.name.value || '').trim();
+    if (qn.length < 3) { bpBox.innerHTML = '<div class="muted sm">Tapez la désignation : les prix payés pour ce produit s\'affichent ici.</div>'; return; }
+    try {
+      const r = await api('GET', `buyprices&limit=8&q=${encodeURIComponent(qn.split(/\s+/).slice(0, 4).join(' '))}`);
+      bpBox.innerHTML = r.rows.length ? r.rows.map((h) => { const sp = byId(contacts, h.supplier_id); return `<div><span>${fmtDate(h.d)}${sp ? ` · ${esc(contactName(sp))}` : ''} · ${esc(h.name)}${h.unit ? ` <small class="muted">(${esc(h.unit)})</small>` : ''}</span><button type="button" class="btn sm ghost" data-bpuse="${h.price}" title="Reprendre comme déboursé">Utiliser</button><b>${money(h.price)}</b></div>`; }).join('')
+        + (r.total > r.rows.length ? `<div class="muted sm">${r.total} prix trouvés – <a href="#/buyprices?q=${encodeURIComponent(qn)}" data-close>tout voir</a></div>` : '')
+        : '<div class="muted sm">Aucun prix d\'achat trouvé pour cette désignation.</div>';
+      $$('[data-bpuse]', bpBox).forEach((x) => { x.onclick = () => { if (E.cost.readOnly) return toast('Déboursé calculé depuis la composition de l\'ouvrage', 3000); E.cost.value = x.dataset.bpuse; recalc('cost'); toast('Déboursé repris', 1500); }; });
+    } catch (err) { bpBox.innerHTML = ''; }
+  };
+  let bpT = null; E.name.addEventListener('input', () => { clearTimeout(bpT); bpT = setTimeout(bpLoad, 400); }); bpLoad();
   if (E.cost.value && !E.price.value) recalc('cost');
   $('[data-save]', m.el).onclick = async () => {
     const fields = [{ name: 'name' }, { name: 'kind' }, { name: 'code' }, { name: 'category' }, { name: 'unit' }, { name: 'desc' }, { name: 'supplierId', type: 'contact' }, { name: 'ficheId' }, { name: 'cost', type: 'money' }, { name: 'margin', type: 'percent' }, { name: 'price', type: 'money' }, { name: 'vat', type: 'number' }];
     const v = readFields(f, fields);
     if (!v.name) return toast('Indiquez la désignation');
     const it = a || { data: {} };
-    it.data = { ...it.data, ...v, components: v.kind === 'ouvrage' ? d.components.filter((c) => c.articleId) : [], moHours: v.kind === 'ouvrage' ? num(d.moHours) : 0, priceMode: 'margin' };
+    it.data = { ...it.data, ...v, components: v.kind === 'ouvrage' ? d.components.filter((c) => c.articleId) : [], moHours: v.kind === 'ouvrage' ? num(d.moHours) : 0, priceMode: 'margin', manual: true };
+    delete it.data.auto; // article créé autrefois depuis une facture, revu et enregistré à la main : il est à vous
     await persist('article', it); m.close(); toast('Article enregistré');
     if (location.hash.startsWith('#/library')) render();
   };
@@ -107,7 +123,10 @@ function priceTrend(a) {
 route('library', async () => {
   const [all, contacts] = await Promise.all([db.list('article'), db.list('contact')]);
   const page = layout({ active: 'library', icon: 'book', title: 'Bibliothèque',
-    actions: `<button class="btn" data-act="learn" title="Prix d'achat des factures fournisseurs validées et prix de vente des devis acceptés">Remplir depuis achats et devis</button><button class="btn" data-act="imp">Importer Excel / CSV</button><button class="btn" data-act="exp">Exporter CSV</button><button class="btn" data-act="bulk">Indexer les prix</button><button class="btn primary" data-act="new">${I.plus} Nouvel article</button>` });
+    actions: `${isChef() ? '' : '<a class="btn" href="#/buyprices" title="Prix payés sur les factures fournisseurs : recherche par produit">Prix d\'achat</a>'}${libAdmin() ? '<button class="btn" data-act="clean">Ranger</button>' : ''}<button class="btn" data-act="imp">Importer Excel / CSV</button><button class="btn" data-act="exp">Exporter CSV</button><button class="btn" data-act="bulk">Indexer les prix</button><button class="btn primary" data-act="new">${I.plus} Nouvel article</button>` });
+  // articles créés automatiquement (factures d'achat, devis acceptés) avant la v191 : proposés au rangement
+  const usedIds = new Set(all.flatMap((a) => (a.data.components || []).map((c) => +c.articleId))); // composants d'un ouvrage : gardés
+  const autoN = all.filter((a) => !a.data.manual && !usedIds.has(a.id) && (a.data.auto || (a.data.fromQuote && a.data.kind !== 'ouvrage'))).length;
   dataTable(page, {
     rows: all, state: ui.tbl_lib || (ui.tbl_lib = {}),
     search: (a) => [a.data.code, a.data.name, a.data.category].join(' '),
@@ -125,18 +144,9 @@ route('library', async () => {
     onRow: (a) => editArticle(a),
     empty: 'Bibliothèque vide – créez vos articles et ouvrages ou importez un fichier CSV',
   });
+  if (autoN && libAdmin()) page.insertAdjacentHTML('afterbegin', `<div class="hint-box" data-libauto><div class="grow"><b>${autoN} article(s) de la bibliothèque ont été créés automatiquement</b> (lignes des factures d'achat, postes des devis acceptés). La bibliothèque est maintenant celle que vous créez vous-même : les prix payés aux fournisseurs se trouvent dans <a href="#/buyprices">Prix d'achat</a>.</div><button class="btn sm primary" data-act="clean2">Ranger la bibliothèque</button></div>`);
   $('[data-act=new]').onclick = () => editArticle();
-  $('[data-act=learn]').onclick = async (ev) => {
-    const exps = (await db.list('expense')).filter((x) => x.data.status === 'validee' && ((x.data.items || []).length || x.data.fileId));
-    const todo = exps.filter((x) => !x.data.libDone).length;
-    const qs = (await db.list('quote')).filter((x) => x.data.status === 'accepte').sort((a, b) => ((a.data.date || '') < (b.data.date || '') ? -1 : 1));
-    if (!exps.length && !qs.length) return toast('Aucune facture d\'achat validée ni devis accepté à lire', 3000);
-    if (!confirm(`Remplir la bibliothèque avec :\n• les prix d'achat de ${todo} facture(s) fournisseur pas encore lue(s)${exps.length - todo ? ` (${exps.length - todo} déjà lue(s), ignorée(s))` : ''}\n• les prix de vente de ${qs.length} devis accepté(s)\n\nLes prochaines factures validées et devis acceptés sont ajoutés automatiquement.`)) return;
-    ev.target.disabled = true; let n = 0; let c = 0; let u = 0; let sk = 0; const tot = exps.length + qs.length;
-    for (const x of exps) { ev.target.textContent = `Lecture… ${++n}/${tot}`; const r = await learnPrices(x, { quiet: true, skipDone: true }).catch(() => ({})); c += r.created || 0; u += r.updated || 0; if (r.skipped) sk++; }
-    for (const x of qs) { ev.target.textContent = `Lecture… ${++n}/${tot}`; const r = await quoteToLibrary(x, { auto: true, quiet: true }).catch(() => ({})); c += r.c || 0; u += r.u || 0; }
-    toast(`${c || u ? `Bibliothèque : ${c} nouvel(s) article(s), ${u} prix mis à jour` : 'Aucun nouveau prix'}${sk ? ` · ${sk} facture(s) déjà lue(s), ignorée(s)` : ''}`, 7000); render();
-  };
+  $$('[data-act=clean],[data-act=clean2]').forEach((b) => { b.onclick = () => libCleanup(); });
   $('[data-act=exp]').onclick = () => downloadCSV('bibliotheque.csv', [['Code', 'Designation', 'Type', 'Categorie', 'Unite', 'Debourse', 'Marge', 'Prix', 'TVA', 'Description'],
     ...all.map((a) => [a.data.code, a.data.name, a.data.kind, a.data.category, a.data.unit, fnum(articleCost(a, all).cost, 4), fnum(num(a.data.margin)), fnum(articlePrice(a, all)), fnum(num(a.data.vat)), a.data.desc])]);
   $('[data-act=imp]').onclick = () => importLibrary(all);
@@ -148,6 +158,34 @@ route('library', async () => {
     toast(`${n} articles indexés`); render();
   };
 });
+
+// Ranger la bibliothèque : les articles créés automatiquement sont mis de côté (récupérables), leurs prix payés gardés
+// dans les « Prix d'achat ». Ceux qui servent dans un ouvrage, et ceux que vous avez revus vous-même, restent.
+const libAdmin = () => !!(S.me && (S.me.role === 'admin' || S.me.super));
+async function libCleanup() {
+  const n = await api('GET', 'buyprices/cleanup');
+  const m = modal(`${mhead('Ranger la bibliothèque')}<div class="m-body">
+    <p>Votre bibliothèque compte <b>${n.total}</b> article(s).</p>
+    <label class="check"><input type="checkbox" data-c="auto" ${n.auto ? 'checked' : 'disabled'}> <span><b>${n.auto}</b> article(s) créé(s) automatiquement depuis les factures d'achat<br><small class="muted">Leurs prix payés (${n.hist}) sont gardés dans « Prix d'achat », où vous pouvez les rechercher.</small></span></label>
+    <label class="check"><input type="checkbox" data-c="quotes" ${n.quote ? '' : 'disabled'}> <span><b>${n.quote}</b> article(s) repris des postes de vos devis<br><small class="muted">Ajoutés automatiquement quand un devis était accepté (ou, avant cette version, par « Ajouter les postes à ma bibliothèque »). Vos devis gardent leurs prix, et ces prix restent proposés pendant la frappe d'une ligne de devis.</small></span></label>
+    ${n.kept ? `<p class="muted sm">${n.kept} article(s) automatique(s) utilisé(s) dans vos ouvrages restent dans la bibliothèque.</p>` : ''}
+    <p class="muted sm">Les articles que vous avez créés ou modifiés vous-même restent. Les articles rangés ne sont pas supprimés : « Annuler le rangement » les remet dans la bibliothèque.</p>
+    ${n.archived ? `<p><button class="btn sm" data-restore>Annuler le rangement (${n.archived} article(s) mis de côté)</button></p>` : ''}
+  </div><div class="m-foot"><span class="grow"></span><button class="btn" data-close>Fermer</button><button class="btn primary" data-go ${n.auto || n.quote ? '' : 'disabled'}>Ranger</button></div>`);
+  $('[data-go]', m.el).onclick = async (ev) => {
+    const auto = $('[data-c=auto]', m.el).checked; const quotes = $('[data-c=quotes]', m.el).checked;
+    if (!auto && !quotes) return toast('Cochez ce qu\'il faut ranger', 2500);
+    ev.target.disabled = true; ev.target.textContent = 'Rangement…';
+    try {
+      const r = await api('POST', 'buyprices/cleanup', { quotes, auto });
+      m.close(); toast(`Bibliothèque rangée : ${r.moved} article(s) mis de côté${r.hist ? `, ${r.hist} prix payé(s) gardé(s) dans Prix d'achat` : ''}`, 6000); render();
+    } catch (err) { ev.target.disabled = false; ev.target.textContent = 'Ranger'; toast(err.message, 5000); }
+  };
+  const rs = $('[data-restore]', m.el); if (rs) rs.onclick = async () => {
+    if (!confirm(`Remettre les ${n.archived} article(s) mis de côté dans la bibliothèque ?`)) return;
+    const r = await api('POST', 'buyprices/restore', {}); m.close(); toast(`${r.restored} article(s) remis dans la bibliothèque`, 4000); render();
+  };
+}
 
 function parseCSV(text) {
   text = text.replace(/^﻿/, '');
@@ -388,7 +426,6 @@ route('quote', async (id) => {
       if (d.status === 'accepte') d.acceptedAt = today();
       await persist('quote', q);
       if (d.status === 'accepte') {
-        quoteToLibrary(q, { auto: true }).catch(() => {}); // prix de vente gagnés → bibliothèque
         if (d.opportunityId) { try { const o = await db.get('opportunity', +d.opportunityId); o.data.stage = 'gagne'; o.data.wonAt = today(); await persist('opportunity', o); } catch (e) { /* opportunité supprimée */ } }
         if (!q.project_id && confirm('Devis accepté !\n\nCréer le chantier correspondant maintenant ?')) return createProjectFromQuote(q);
       }
@@ -469,7 +506,7 @@ async function quoteToLibrary(q, { auto = false, quiet = false } = {}) {
     const it = same || { data: {} }; const before = JSON.stringify(it.data);
     // sans déboursé connu : prix de vente fixe ; sinon déboursé + marge
     it.data = { ...it.data, name: name.trim(), desc: rest.join('\n').trim(), unit: l.unit || 'u', kind: same ? same.data.kind : kind, category: it.data.category || v.category, vat: num(l.vat),
-      ...(cost > 0 ? { cost, margin: r2((price / cost - 1) * 100), price, priceMode: 'margin' } : { cost: 0, margin: 0, price, priceMode: 'fixed' }), fromQuote: q.number, quoteDate: d.date || today() };
+      ...(cost > 0 ? { cost, margin: r2((price / cost - 1) * 100), price, priceMode: 'margin' } : { cost: 0, margin: 0, price, priceMode: 'fixed' }), fromQuote: q.number, quoteDate: d.date || today(), manual: true };
     if (same && JSON.stringify(it.data) === before) continue; // rien de changé : pas d'enregistrement (relecture rapide)
     await persist('article', it, { silent: true }); if (same) u++; else { c++; all.push(it); }
   }

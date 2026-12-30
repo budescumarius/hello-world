@@ -422,6 +422,7 @@ switch ($seg[0] ?? '') {
             }
             q('DELETE FROM items WHERE id = ? AND company_id = ?', [$id, cid()]);
             db()->commit();
+            if ($type === 'expense' || $type === 'project') { require_once __DIR__ . '/buyprices.php'; $type === 'expense' ? bp_forget_expense($id) : bp_forget_orphans(); }
             log_activity($me['id'], 'delete', $type, $id, $cur['project_id'] !== null ? (int)$cur['project_id'] : null, $d['name'] ?? $d['title'] ?? $cur['number']);
             if ($type === 'timesheet' && !empty($_GET['notify'])) hours_correction_notify($me, $cur, null, (string)($_GET['reason'] ?? ''));
             out(['ok' => true]);
@@ -934,6 +935,7 @@ switch ($seg[0] ?? '') {
             db()->beginTransaction();
             foreach (['items', 'files', 'counters', 'settings', 'activity', 'users'] as $t) q("DELETE FROM $t WHERE company_id = ?", [$id]);
             try { q('DELETE FROM ai_convs WHERE company_id = ?', [$id]); } catch (Throwable $e) { /* table absente */ }
+            try { q('DELETE FROM buy_prices WHERE company_id = ?', [$id]); } catch (Throwable $e) { /* table absente */ }
             q('DELETE FROM companies WHERE id = ?', [$id]);
             db()->commit();
             foreach ($paths as $f) @unlink(__DIR__ . '/uploads/' . $f['path']);
@@ -1058,6 +1060,11 @@ switch ($seg[0] ?? '') {
 
     // ------------------------------------------------------------ Historique des actions
     // ------------------------------------------------------------ PILOTAGE MADIBU (extraits bancaires, contrôle de trésorerie) – administrateurs
+    case 'buyprices': // prix d'achat des factures fournisseurs (recherche), nettoyage de la bibliothèque
+        require_once __DIR__ . '/buyprices.php';
+        bp_route($method, $seg);
+        break;
+
     case 'share': // commande envoyée au sous-traitant : lien de réponse, commandes reçues d'autres firmes BâtiPro
         require_once __DIR__ . '/share.php';
         share_route($method, $seg);

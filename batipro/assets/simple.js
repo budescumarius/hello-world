@@ -488,6 +488,7 @@ async function buyWizard(id, step) {
     d.payments = paid ? [{ date: d.date, amount: total, method: 'Carte' }] : [];
     purchSyncPaid(d); if (!paid) { d.paid = false; d.due = d.due || addDays(d.date, 30); }
     await persist('expense', e, { silent: true }); S.buyDraftPid = null;
+    learnPrices(e, { quiet: true }).catch(() => {}); // lignes du ticket / de la facture → prix d'achat
     const page2 = sPage('C\'est noté !', '#/dashboard', { wiz: true });
     page2.innerHTML = `<div class="s-ok">${I.check}<b>Achat enregistré</b><span>${sMoney(total)}${e.project_id ? ' · sur le chantier' : ''}</span></div>
       <button class="s-big primary" data-again>${I.camera} Encore un achat</button><button class="s-big" data-home>${I.dash} Retour à l'accueil</button>`;
@@ -665,7 +666,7 @@ async function docSimple(kind, id) {
     if (a === 'peppol') return peppolApOn() ? peppolInvoice(it) : go('#/s/peppol');
     if (a === 'share') { if (typ === 'quote' && d.status === 'brouillon') { d.status = 'envoye'; d.sentAt = today(); await persist('quote', it, { silent: true }); } return sharePdfOf(typ, it.id, sVar(typ, d)); }
     if (a === 'no') { d.status = 'refuse'; await persist('quote', it, { silent: true }); return render(); }
-    if (a === 'yes') { d.status = 'accepte'; d.acceptedAt = today(); await persist('quote', it, { silent: true }); quoteToLibrary(it, { auto: true }).catch(() => {}); }
+    if (a === 'yes') { d.status = 'accepte'; d.acceptedAt = today(); await persist('quote', it, { silent: true }); }
     if (a === 'yes' || a === 'bill') return billQuote(it);
   }; });
 }

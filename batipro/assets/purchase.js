@@ -166,6 +166,7 @@ async function purchApprove(e, quiet) {
   if (miss.length) { if (!quiet) { toast(`À compléter avant validation : ${miss.join(', ')}`, 4000); go(`#/purchase/${e.id}`); } return false; }
   d.status = 'validee'; d.toCheck = false; delete d.readNote; delete d.supplierGuess; purchLog(d, 'Facture validée');
   await persist('expense', e, { silent: quiet });
+  learnPrices(e, { quiet: true }).catch(() => {}); // ses lignes → prix d'achat (en arrière-plan)
   if (!quiet) { toast('Facture validée – à payer', 2000); render(); }
   return true;
 }
@@ -641,7 +642,7 @@ route('purchase', async (id) => {
     await persist('expense', e);
     toast(mode === 'draft' ? 'Enregistrée (à valider)' : mode === 'paid' || pp ? 'Facture soumise et marquée payée' : 'Facture soumise', 2500);
     go('#/expenses');
-    // facture validée : ses prix d'achat alimentent la bibliothèque (en arrière-plan)
+    // facture validée : ses lignes vont dans les prix d'achat (en arrière-plan)
     if (mode !== 'draft') learnPrices(e).catch(() => {});
   };
   $('[data-submit]', page).onclick = () => save('submit');
@@ -805,14 +806,15 @@ function purchViewer(box, getFile, onAction) {
   return { draw };
 }
 
-// ---------------------------------------------------------------- Bibliothèque de prix tenue à jour par les factures d'achat
-// Chaque article acheté (quantité × prix unitaire net, remise déduite) crée ou met à jour un article « Matériaux » :
-// dernier prix payé, fournisseur, référence, historique ; les ouvrages qui l'utilisent sont recalculés d'office.
+// ---------------------------------------------------------------- Prix d'achat (lignes des factures fournisseurs)
+// Chaque ligne achetée (quantité × prix unitaire net, remise déduite) est gardée dans les « Prix d'achat » : on y cherche
+// ce qu'un produit a coûté, chez quel fournisseur et quand. La bibliothèque de prix n'est plus remplie automatiquement :
+// elle reste celle que l'on crée soi-même (un prix d'achat peut y être repris en un clic).
 const BUY_UNITS = { pc: 'pc', pce: 'pc', pcs: 'pc', st: 'pc', stk: 'pc', u: 'u', un: 'u', bte: 'bte', box: 'bte', paq: 'paq', pak: 'paq', m: 'm', ml: 'ml', m2: 'm²', 'm²': 'm²', m3: 'm³', 'm³': 'm³', kg: 'kg', t: 't', l: 'l', lt: 'l', h: 'h', rl: 'rl', sac: 'sac', zak: 'sac' };
-// skipDone : facture déjà lue (« Remplir depuis achats et devis ») → ignorée, sans relire le PDF
+// skipDone : facture déjà lue → ignorée, sans relire le PDF
 async function learnPrices(e, { quiet = false, skipDone = false } = {}) {
   const d = e.data;
-  if (skipDone && d.libDone) return { n: 0, skipped: true };
+  if (skipDone && d.bpDone) return { n: 0, skipped: true };
   let items = (d.items || []).filter((x) => num(x.qty) > 0 && num(x.price) > 0);
   // articles pas encore lus, ou lus avant la v96 (sans quantité ni prix unitaire) : lecture du PDF de la facture
   if (!items.length && d.fileId && /\.pdf$/i.test(d.fileName || '')) {
@@ -823,38 +825,87 @@ async function learnPrices(e, { quiet = false, skipDone = false } = {}) {
   if (!items.length && xmlId) {
     try { items = ublItems(await (await fetch(fileUrl(xmlId), { credentials: 'same-origin' })).text()); } catch (err) { items = []; }
   }
-  // marquée comme lue (même sans prix trouvé : PDF scanné) pour ne plus la relire
-  const done = async () => { try { const fresh = await db.get('expense', e.id); fresh.data.libDone = today(); await persist('expense', fresh, { silent: true }); d.libDone = fresh.data.libDone; } catch (err) { /* hors ligne : relue la prochaine fois */ } };
-  if (!items.length) { await done(); return { n: 0 }; }
-  const all = await db.list('article'); const contacts = await db.list('contact');
-  const sup = byId(contacts, d.supplierId); const supName = sup ? sup.data.company || sup.data.name || '' : '';
-  const date = d.date || today(); const changed = new Set(); let created = 0; let updated = 0; let up = 0;
-  for (const x of items) {
-    const name = String(x.name || x.desc || '').split('\n')[0].trim(); if (name.length < 3) continue;
-    const ref = String(x.ref || '').trim(); const price = r2(num(x.price) * 1e4) / 1e4;
-    const unit = BUY_UNITS[String(x.unit || '').toLowerCase()] || (x.unit ? String(x.unit).toLowerCase() : 'u');
-    let a = all.find((y) => y.data.kind !== 'ouvrage' && ref && y.data.supplierRef === ref && +y.data.supplierId === +d.supplierId)
-      || all.find((y) => y.data.kind !== 'ouvrage' && normKey(y.data.name) === normKey(name) && (!y.data.supplierId || +y.data.supplierId === +d.supplierId));
-    const h = { d: date, p: price, s: d.supplierId || null, e: e.id };
-    if (!a) {
-      a = { data: { name, code: ref, kind: 'mat', category: supName, unit, cost: price, margin: 25, vat: defVat(), supplierId: d.supplierId || null, supplierRef: ref, buy: h, priceHist: [h], auto: true } };
-      all.push(a); changed.add(a); created++; continue;
-    }
-    const hist = a.data.priceHist || (a.data.priceHist = []);
-    if (hist.some((y) => y.e === e.id && Math.abs(y.p - price) < 0.0001)) continue; // facture déjà apprise
-    hist.push(h); hist.sort((p, q) => (p.d < q.d ? -1 : 1)); if (hist.length > 24) hist.splice(0, hist.length - 24);
-    // prix le plus récent (une ancienne facture encodée après coup ne remplace pas un prix plus récent)
-    if (!a.data.buy || a.data.buy.d <= date) {
-      const old = num(a.data.cost);
-      if (old > 0 && price > old * 1.05) up++;
-      a.data.prevCost = old || null; a.data.cost = price; a.data.buy = h;
-      if (!a.data.supplierId && d.supplierId) a.data.supplierId = d.supplierId;
-      if (!a.data.supplierRef && ref) a.data.supplierRef = ref;
-    }
-    changed.add(a); updated++;
-  }
-  for (const a of changed) await persist('article', a, { silent: true });
-  await done();
-  if (!quiet && (created || updated)) toast(`Bibliothèque de prix : ${created ? `${created} nouvel(s) article(s)` : ''}${created && updated ? ', ' : ''}${updated ? `${updated} prix mis à jour` : ''}${up ? ` (⚠ ${up} en hausse de plus de 5 %)` : ''}`, 6000);
-  return { n: created + updated, created, updated, up };
+  const lines = items.map((x) => ({ name: String(x.name || x.desc || '').split('\n')[0].trim(), ref: String(x.ref || '').trim(), qty: num(x.qty), price: r2(num(x.price) * 1e4) / 1e4,
+    unit: BUY_UNITS[String(x.unit || '').toLowerCase()] || (x.unit ? String(x.unit).toLowerCase() : 'u') })).filter((x) => x.name.length >= 2);
+  // envoyé même vide : la facture est marquée comme lue (PDF scanné) et ses anciennes lignes remplacées
+  const r = await api('PUT', `buyprices/expense/${e.id}`, { items: lines });
+  d.bpDone = today();
+  if (!quiet && r.n) toast(`Prix d'achat : ${r.n} ligne(s) enregistrée(s) – menu Argent › Prix d'achat`, 5000);
+  return { n: r.n || 0 };
 }
+
+// Page « Prix d'achat » : recherche dans toutes les lignes des factures fournisseurs (côté serveur : rapide même avec
+// des dizaines de milliers de lignes). Dernier prix, prix le plus bas, fournisseur ; un prix peut devenir un article de la bibliothèque.
+route('buyprices', async () => {
+  const contacts = await db.list('contact');
+  const sups = contacts.filter((c) => ['fournisseur', 'soustraitant'].includes(c.data.kind)).sort((a, b) => contactName(a).localeCompare(contactName(b)));
+  const qp = new URLSearchParams(location.hash.split('?')[1] || '');
+  const st = ui.bp || (ui.bp = { q: '', sup: '', per: '' });
+  if (qp.has('q')) st.q = qp.get('q');
+  const page = layout({ active: 'finances', icon: 'coins', title: 'Prix d\'achat',
+    actions: `<button class="btn" data-act="reread" title="Lire les lignes des factures fournisseurs validées qui ne sont pas encore dans les prix d'achat">Lire les factures d'achat</button><button class="btn" data-act="csv">Export CSV</button><a class="btn" href="#/library">Ma bibliothèque</a>` });
+  page.innerHTML = `<div class="card bp-tools"><div class="dt-tools">
+      <label class="search grow">${I.search}<input type="search" data-q placeholder="Rechercher un produit (désignation ou référence)…" value="${esc(st.q)}"></label>
+      <select data-sup><option value="">Tous les fournisseurs</option>${sups.map((c) => `<option value="${c.id}" ${String(c.id) === String(st.sup) ? 'selected' : ''}>${esc(contactName(c))}</option>`).join('')}</select>
+      <select data-per>${[['', 'Toutes les dates'], ['3', '3 derniers mois'], ['12', '12 derniers mois'], ['24', '2 dernières années']].map(([k, l]) => `<option value="${k}" ${k === st.per ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    </div></div><div data-sum></div><div data-tbl></div>`;
+  let rows = []; let seq = 0;
+  const load = async () => {
+    const my = ++seq;
+    const p = new URLSearchParams({ q: st.q, limit: '300' });
+    if (st.sup) p.set('supplier', st.sup);
+    if (st.per) { const d = new Date(); d.setMonth(d.getMonth() - +st.per); p.set('from', d.toISOString().slice(0, 10)); }
+    let r;
+    try { r = await api('GET', `buyprices&${p}`); } catch (err) { $('[data-tbl]', page).innerHTML = `<div class="card"><div class="empty">${esc(err.message)}</div></div>`; return; }
+    if (my !== seq) return; // une frappe plus récente a déjà relancé la recherche
+    rows = r.rows; saveUi();
+    const sum = $('[data-sum]', page);
+    if (st.q.trim() && rows.length) {
+      const last = rows[0]; const low = rows.reduce((a, x) => (x.price < a.price ? x : a), rows[0]); const high = rows.reduce((a, x) => (x.price > a.price ? x : a), rows[0]);
+      const sn = (x) => esc(contactName(byId(contacts, x.supplier_id)) === '—' ? '' : contactName(byId(contacts, x.supplier_id)));
+      const units = new Set(rows.map((x) => x.unit || ''));
+      sum.innerHTML = `<div class="kpis">${kpi('Dernier prix payé', money(last.price), { sub: `${fmtDate(last.d)} · ${sn(last)}` })}${kpi('Prix le plus bas', money(low.price), { sub: `${fmtDate(low.d)} · ${sn(low)}` })}${kpi('Prix le plus haut', money(high.price), { sub: `${fmtDate(high.d)} · ${sn(high)}` })}${kpi('Achats trouvés', String(r.total), { sub: units.size > 1 ? 'attention : unités différentes' : '' })}</div>`;
+    } else sum.innerHTML = '';
+    const host = $('[data-tbl]', page);
+    if (!r.all) {
+      host.innerHTML = `<div class="card">${empty('Aucun prix d\'achat pour l\'instant', 'Les lignes des factures fournisseurs validées (produit, quantité, prix unitaire) arrivent ici. Cliquez sur « Lire les factures d\'achat » pour reprendre celles déjà encodées.')}</div>`;
+      return;
+    }
+    dataTable(host, {
+      rows, state: ui.tbl_bp || (ui.tbl_bp = {}),
+      columns: [
+        { l: 'Date', v: (x) => fmtDate(x.d), sort: (x) => x.d || '' },
+        { l: 'Désignation', v: (x) => `<b>${esc(x.name)}</b>${x.ref ? ` <small class="muted">réf. ${esc(x.ref)}</small>` : ''}`, sort: (x) => x.name.toLowerCase() },
+        { l: 'Fournisseur', v: (x) => esc(x.supplier_id ? contactName(byId(contacts, x.supplier_id)) : ''), sort: (x) => contactName(byId(contacts, x.supplier_id)) },
+        { l: 'Qté', cls: 'r', v: (x) => (x.qty != null ? `${fnum(x.qty, 3)} ${esc(x.unit || '')}` : esc(x.unit || '')), sort: (x) => x.qty || 0 },
+        { l: 'Prix u. HT', cls: 'r', v: (x) => `<b>${money(x.price)}</b>${x.unit ? `<small class="muted"> /${esc(x.unit)}</small>` : ''}`, sort: (x) => x.price },
+        { l: '', cls: 'r', v: (x) => `${x.expense_id ? `<a class="btn sm ghost" href="#/purchase/${x.expense_id}">Facture</a>` : ''}<button class="btn sm ghost" data-tolib="${x.id}" title="Créer un article de la bibliothèque avec ce prix">+ Bibliothèque</button>` },
+      ],
+      empty: st.q ? 'Aucun achat trouvé pour cette recherche' : 'Aucun achat sur cette période',
+      footer: () => (r.total > rows.length ? `<tr><td colspan="6" class="muted">${rows.length} achats les plus récents sur ${r.total} : précisez la recherche pour voir les autres.</td></tr>` : ''),
+    });
+  };
+  // un clic sur « + Bibliothèque » : article prérempli (désignation, unité, déboursé, fournisseur, référence), revu avant enregistrement
+  page.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-tolib]'); if (!b) return;
+    const x = rows.find((y) => y.id === +b.dataset.tolib); if (!x) return;
+    editArticle(null, { name: x.name, unit: x.unit || 'u', cost: x.price, code: x.ref || '', supplierId: x.supplier_id || null, supplierRef: x.ref || '' });
+  });
+  let t = null;
+  $('[data-q]', page).oninput = (ev) => { st.q = ev.target.value; clearTimeout(t); t = setTimeout(load, 300); };
+  $('[data-sup]', page).onchange = (ev) => { st.sup = ev.target.value; load(); };
+  $('[data-per]', page).onchange = (ev) => { st.per = ev.target.value; load(); };
+  $('[data-act=csv]').onclick = () => downloadCSV('prix-achat.csv', [['Date', 'Designation', 'Reference', 'Fournisseur', 'Quantite', 'Unite', 'Prix unitaire HT'],
+    ...rows.map((x) => [x.d, x.name, x.ref, x.supplier_id ? contactName(byId(contacts, x.supplier_id)) : '', x.qty != null ? fnum(x.qty, 3) : '', x.unit, fnum(x.price, 4)])]);
+  $('[data-act=reread]').onclick = async (ev) => {
+    const exps = (await db.list('expense')).filter((x) => x.data.status === 'validee' && !x.data.refused && !x.data.external && ((x.data.items || []).length || x.data.fileId || x.data.xmlFileId));
+    const todo = exps.filter((x) => !x.data.bpDone);
+    if (!todo.length) return toast(exps.length ? 'Toutes les factures d\'achat validées sont déjà lues' : 'Aucune facture d\'achat validée à lire', 3000);
+    if (!confirm(`Lire les lignes de ${todo.length} facture(s) d'achat validée(s) ?\n\nLes prochaines factures validées sont ajoutées automatiquement.`)) return;
+    ev.target.disabled = true; let n = 0; let l = 0;
+    for (const x of todo) { ev.target.textContent = `Lecture… ${++n}/${todo.length}`; const r = await learnPrices(x, { quiet: true }).catch(() => ({})); l += r.n || 0; }
+    ev.target.disabled = false; ev.target.textContent = 'Lire les factures d\'achat';
+    toast(`${l} ligne(s) d'achat enregistrée(s) depuis ${todo.length} facture(s)`, 5000); load();
+  };
+  load();
+});
