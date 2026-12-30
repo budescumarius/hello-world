@@ -250,22 +250,30 @@ function barChart(series, { h = 200, color = '#3b5bdb', fmt = money } = {}) {
   return `<div class="bars" style="height:${h}px">${series.map((s) => `<div class="bar-c" title="${esc(s.l)} : ${esc(fmt(s.v))}"><div class="bar-v"><i style="height:${(Math.abs(s.v) / max) * 100}%;background:${s.c || color}"></i></div><small>${esc(s.l)}</small></div>`).join('')}</div>`;
 }
 route('stats', async () => {
-  const all = await db.many(['invoice', 'quote', 'opportunity', 'project', 'expense', 'timesheet', 'order'], null, { lite: true });
   const year = +(ui.statYear || new Date().getFullYear());
+  // année plus ancienne que la période chargée par défaut : tout l'historique
+  const all = await db.many(['invoice', 'quote', 'opportunity', 'project', 'expense', 'timesheet', 'order'], null, { lite: true, all: !!(S.horizon && `${year}-01-01` < S.horizon) });
   const page = layout({ active: 'stats', icon: 'chart', title: 'Statistiques', actions: `<select data-y>${[0, 1, 2, 3].map((k) => new Date().getFullYear() - k).map((y) => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select>` });
   $('[data-y]').onchange = (e) => { ui.statYear = e.target.value; saveUi(); render(); };
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
   const inv = all.invoice.map((i) => ({ i, s: invState(i) })).filter((x) => x.s.s !== 'brouillon');
-  const ca = months.map((m) => inv.filter((x) => (x.i.data.date || '').startsWith(m)).reduce((a, x) => a + x.s.t.base, 0));
-  const cash = months.map((m) => all.invoice.reduce((a, i) => a + (i.data.payments || []).filter((p) => (p.date || '').startsWith(m)).reduce((b, p) => b + num(p.amount), 0), 0));
-  const costs = months.map((m) => all.expense.filter((e) => !e.data.refused && (e.data.date || '').startsWith(m)).reduce((a, e) => a + num(e.data.amount), 0) + all.timesheet.filter((t) => (t.data.date || '').startsWith(m)).reduce((a, t) => a + num(t.data.hours) * num(t.data.rate), 0));
+  // une seule passe par liste (les montants sont rangés par mois de l'année choisie)
+  const mi = (d) => { const s = String(d || ''); return s.slice(0, 4) === String(year) ? +s.slice(5, 7) - 1 : -1; };
+  const ca = months.map(() => 0); const cash = months.map(() => 0); const costs = months.map(() => 0);
+  for (const x of inv) { const k = mi(x.i.data.date); if (k >= 0) ca[k] += x.s.t.base; }
+  for (const i of all.invoice) for (const p of i.data.payments || []) { const k = mi(p.date); if (k >= 0) cash[k] += num(p.amount); }
+  for (const e of all.expense) { const k = mi(e.data.date); if (k >= 0 && !e.data.refused) costs[k] += num(e.data.amount); }
+  for (const t of all.timesheet) { const k = mi(t.data.date); if (k >= 0) costs[k] += num(t.data.hours) * num(t.data.rate); }
   const qY = all.quote.filter((q) => (q.data.date || '').startsWith(String(year)));
   const decided = qY.filter((q) => ['accepte', 'refuse'].includes(q.data.status));
   const conv = decided.length ? Math.round(qY.filter((q) => q.data.status === 'accepte').length / decided.length * 100) : 0;
   const ML = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+  // documents regroupés par chantier une seule fois (4 000 chantiers × 100 000 documents : sinon la page ne s'ouvre pas)
+  const G = Object.fromEntries(['quote', 'invoice', 'order', 'timesheet'].map((t) => [t, groupBy(all[t], (x) => x.project_id)]));
+  const GE = expensesByProject(all.expense);
   const projRows = all.project.map((p) => {
-    const by = (t) => all[t].filter((x) => x.project_id === p.id);
-    const f = projectFinance(p, { quote: by('quote'), invoice: by('invoice'), order: by('order'), expense: all.expense, timesheet: by('timesheet') });
+    const by = (t) => G[t].get(p.id) || [];
+    const f = projectFinance(p, { quote: by('quote'), invoice: by('invoice'), order: by('order'), expense: GE.get(p.id) || [], timesheet: by('timesheet') });
     return { p, f };
   }).filter((r) => r.f.budget || r.f.real);
   const funnel = OPP_STAGES.map(([k, l, c]) => ({ l, c, n: all.opportunity.filter((o) => o.data.stage === k).length, v: all.opportunity.filter((o) => o.data.stage === k).reduce((a, o) => a + num(o.data.amount), 0) }));

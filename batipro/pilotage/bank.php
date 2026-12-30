@@ -452,7 +452,7 @@ function pil_payment_existing(array $d, array $t): ?array {
     return null;
 }
 function pil_doc_save(string $type, array $row, array $d, array $me, string $label): void {
-    q('UPDATE items SET data = ?, lite = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ? AND company_id = ?',
+    q('UPDATE items SET data = ?, lite = ?, op = NULL, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ? AND company_id = ?',
         [json_encode($d, JSON_UNESCAPED_UNICODE), lite_json($type, $d), $me['id'], now(), (int)$row['id'], cid()]);
     log_activity($me['id'], 'update', $type, (int)$row['id'], $row['project_id'] !== null ? (int)$row['project_id'] : null, $label);
     pil_audit('paiement_document', $type, (int)$row['id'], ['paiements' => (json_decode((string)$row['data'], true) ?: [])['payments'] ?? []], ['paiements' => $d['payments'] ?? [], 'libelle' => $label]);

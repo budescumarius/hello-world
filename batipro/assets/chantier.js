@@ -50,7 +50,8 @@ async function editProject(p, preset = {}) {
 
 route('projects', async () => {
   const [projects, contacts, quotes] = await Promise.all([db.list('project'), db.list('contact'), db.list('quote', { lite: true })]);
-  const budget = (p) => { const acc = quotes.filter((q) => q.project_id === p.id && q.data.status === 'accepte'); return acc.length ? acc.reduce((a, q) => a + totals(q.data).base, 0) : num(p.data.budget); };
+  const accBy = groupBy(quotes.filter((q) => q.data.status === 'accepte'), (q) => q.project_id); // une passe pour tous les chantiers
+  const budget = (p) => { const acc = accBy.get(p.id) || []; return acc.length ? acc.reduce((a, q) => a + totals(q.data).base, 0) : num(p.data.budget); };
   const view = ui.projView || 'cards';
   const page = layout({ active: 'projects', icon: 'crane', title: 'Chantiers',
     actions: `<div class="seg-sm"><button class="${view === 'cards' ? 'on' : ''}" data-v="cards">Cartes</button><button class="${view === 'list' ? 'on' : ''}" data-v="list">Liste</button></div><button class="btn primary" data-act="new">${I.plus} Nouveau chantier</button>` });

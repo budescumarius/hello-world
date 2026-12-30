@@ -7,6 +7,7 @@ const LIB_KINDS = { ...TYPES, ouvrage: 'Ouvrage (composé)' };
 async function editArticle(a, preset = {}) {
   const [all, contacts, fiches] = await Promise.all([db.list('article'), db.list('contact'), db.list('fiche')]);
   const d = a ? JSON.parse(JSON.stringify(a.data)) : { kind: 'mat', unit: 'u', margin: 25, vat: defVat(), components: [], ...preset };
+  if (!a && !d.lot) d.lot = guessLot(`${d.name || ''} ${d.category || ''}`); // nouvel article : lot proposé d'après la désignation
   d.components = d.components || [];
   const cats = [...new Set(all.map((x) => x.data.category).filter(Boolean))];
   const m = modal(`${mhead(a ? 'Article de bibliothèque' : 'Nouvel article')}<form class="m-body">
@@ -14,7 +15,8 @@ async function editArticle(a, preset = {}) {
       { name: 'name', label: 'Désignation', required: true, cls: 'full' },
       { name: 'kind', label: 'Type', type: 'select', options: optsOf(LIB_KINDS) },
       { name: 'code', label: 'Code' },
-      { name: 'category', label: 'Catégorie', list: 'cats' },
+      { name: 'lot', label: 'Catégorie (lot)', type: 'select', options: [['', 'Non classé'], ...Object.entries(LOTS)] },
+      { name: 'category', label: 'Sous-catégorie libre (facultatif)', list: 'cats' },
       { name: 'unit', label: 'Unité', units: true },
       { name: 'desc', label: 'Description détaillée (reprise dans le devis)', type: 'textarea', cls: 'full' },
       { name: 'supplierId', label: 'Fournisseur / sous-traitant', type: 'contact', contacts, kinds: ['fournisseur', 'soustraitant'], allowNew: false },
@@ -101,7 +103,7 @@ async function editArticle(a, preset = {}) {
   let bpT = null; E.name.addEventListener('input', () => { clearTimeout(bpT); bpT = setTimeout(bpLoad, 400); }); bpLoad();
   if (E.cost.value && !E.price.value) recalc('cost');
   $('[data-save]', m.el).onclick = async () => {
-    const fields = [{ name: 'name' }, { name: 'kind' }, { name: 'code' }, { name: 'category' }, { name: 'unit' }, { name: 'desc' }, { name: 'supplierId', type: 'contact' }, { name: 'ficheId' }, { name: 'cost', type: 'money' }, { name: 'margin', type: 'percent' }, { name: 'price', type: 'money' }, { name: 'vat', type: 'number' }];
+    const fields = [{ name: 'name' }, { name: 'kind' }, { name: 'code' }, { name: 'lot' }, { name: 'category' }, { name: 'unit' }, { name: 'desc' }, { name: 'supplierId', type: 'contact' }, { name: 'ficheId' }, { name: 'cost', type: 'money' }, { name: 'margin', type: 'percent' }, { name: 'price', type: 'money' }, { name: 'vat', type: 'number' }];
     const v = readFields(f, fields);
     if (!v.name) return toast('Indiquez la désignation');
     const it = a || { data: {} };
@@ -123,18 +125,25 @@ function priceTrend(a) {
 route('library', async () => {
   const [all, contacts] = await Promise.all([db.list('article'), db.list('contact')]);
   const page = layout({ active: 'library', icon: 'book', title: 'Bibliothèque',
-    actions: `${isChef() ? '' : '<a class="btn" href="#/buyprices" title="Prix payés sur les factures fournisseurs : recherche par produit">Prix d\'achat</a>'}${libAdmin() ? '<button class="btn" data-act="clean">Ranger</button>' : ''}<button class="btn" data-act="imp">Importer Excel / CSV</button><button class="btn" data-act="exp">Exporter CSV</button><button class="btn" data-act="bulk">Indexer les prix</button><button class="btn primary" data-act="new">${I.plus} Nouvel article</button>` });
+    actions: `${all.some((a) => !LOTS[a.data.lot]) ? '<button class="btn" data-act="autolot" title="Proposer une catégorie aux articles non classés, d\'après leur désignation">Classer</button>' : ''}${isChef() ? '' : '<a class="btn" href="#/buyprices" title="Prix payés sur les factures fournisseurs : recherche par produit">Prix d\'achat</a>'}${libAdmin() ? '<button class="btn" data-act="clean">Ranger</button>' : ''}<button class="btn" data-act="imp">Importer Excel / CSV</button><button class="btn" data-act="exp">Exporter CSV</button><button class="btn" data-act="bulk">Indexer les prix</button><button class="btn primary" data-act="new">${I.plus} Nouvel article</button>` });
   // articles créés automatiquement (factures d'achat, devis acceptés) avant la v191 : proposés au rangement
   const usedIds = new Set(all.flatMap((a) => (a.data.components || []).map((c) => +c.articleId))); // composants d'un ouvrage : gardés
   const autoN = all.filter((a) => !a.data.manual && !usedIds.has(a.id) && (a.data.auto || (a.data.fromQuote && a.data.kind !== 'ouvrage'))).length;
   dataTable(page, {
     rows: all, state: ui.tbl_lib || (ui.tbl_lib = {}),
-    search: (a) => [a.data.code, a.data.name, a.data.category].join(' '),
-    filters: { def: '', options: [['', 'Tout'], ...Object.entries(LIB_KINDS).map(([k, l]) => [k, l, TYPE_COLORS[k]]), ['up', 'Prix en hausse', '#e5484d']], match: (a, f) => (f === 'up' ? num(a.data.prevCost) > 0 && num(a.data.cost) > num(a.data.prevCost) * 1.005 : a.data.kind === f) },
+    search: (a) => [a.data.code, a.data.name, a.data.category, LOTS[a.data.lot] || ''].join(' '),
+    // 5 grandes catégories (lots) + non classés + ouvrages composés
+    filters: { def: '', options: [['', 'Tout'], ...Object.entries(LOTS).map(([k, l]) => [k, `${l} (${all.filter((a) => a.data.lot === k).length})`, LOT_COLORS[k]]), ['none', `Non classé (${all.filter((a) => !LOTS[a.data.lot]).length})`, '#adb5bd'], ['ouvrage', 'Ouvrages', TYPE_COLORS.ouvrage]],
+      match: (a, f) => (f === 'none' ? !LOTS[a.data.lot] : f === 'ouvrage' ? a.data.kind === 'ouvrage' : a.data.lot === f) },
+    select: { actions: (picked) => [
+      ...Object.entries(LOTS).map(([k, l]) => ({ label: `Classer dans « ${l} »`, run: async () => { for (const a of picked) { a.data.lot = k; await persist('article', a, { silent: true }); } toast(`${picked.length} article(s) classé(s) dans ${l}`); render(); } })),
+      { label: 'Retirer la catégorie', run: async () => { for (const a of picked) { delete a.data.lot; await persist('article', a, { silent: true }); } render(); } },
+    ] },
     columns: [
       { l: 'Code', v: (a) => esc(a.data.code || '') },
+      { l: 'Catégorie', v: (a) => (LOTS[a.data.lot] ? `<i class="tdot" style="--c:${LOT_COLORS[a.data.lot]}"></i>${esc(LOTS[a.data.lot])}` : '<span class="muted">Non classé</span>'), sort: (a) => (LOTS[a.data.lot] ? Object.keys(LOTS).indexOf(a.data.lot) : 9) },
       { l: 'Désignation', v: (a) => `<i class="tdot" style="--c:${TYPE_COLORS[a.data.kind] || '#999'}"></i><b>${esc(a.data.name)}</b>${a.data.kind === 'ouvrage' ? ` <small class="muted">(${(a.data.components || []).length} composants)</small>` : ''}`, sort: (a) => a.data.name.toLowerCase() },
-      { l: 'Catégorie', v: (a) => esc(a.data.category || '') },
+      { l: 'Sous-cat.', v: (a) => `<small class="muted">${esc(a.data.category || '')}</small>` },
       { l: 'Unité', v: (a) => esc(a.data.unit || '') },
       { l: 'Déboursé', cls: 'r', v: (a) => `${money(articleCost(a, all).cost)}${priceTrend(a)}`, sort: (a) => articleCost(a, all).cost },
       { l: 'Dernier achat', v: (a) => (a.data.buy ? `<small>${fmtDate(a.data.buy.d)}${a.data.buy.s && byId(contacts, a.data.buy.s) ? ` · ${esc(byId(contacts, a.data.buy.s).data.company || byId(contacts, a.data.buy.s).data.name || '')}` : ''}</small>` : ''), sort: (a) => (a.data.buy ? a.data.buy.d : '') },
@@ -147,6 +156,7 @@ route('library', async () => {
   if (autoN && libAdmin()) page.insertAdjacentHTML('afterbegin', `<div class="hint-box" data-libauto><div class="grow"><b>${autoN} article(s) de la bibliothèque ont été créés automatiquement</b> (lignes des factures d'achat, postes des devis acceptés). La bibliothèque est maintenant celle que vous créez vous-même : les prix payés aux fournisseurs se trouvent dans <a href="#/buyprices">Prix d'achat</a>.</div><button class="btn sm primary" data-act="clean2">Ranger la bibliothèque</button></div>`);
   $('[data-act=new]').onclick = () => editArticle();
   $$('[data-act=clean],[data-act=clean2]').forEach((b) => { b.onclick = () => libCleanup(); });
+  const ag = $('[data-act=autolot]'); if (ag) ag.onclick = () => libAutoLots(all);
   $('[data-act=exp]').onclick = () => downloadCSV('bibliotheque.csv', [['Code', 'Designation', 'Type', 'Categorie', 'Unite', 'Debourse', 'Marge', 'Prix', 'TVA', 'Description'],
     ...all.map((a) => [a.data.code, a.data.name, a.data.kind, a.data.category, a.data.unit, fnum(articleCost(a, all).cost, 4), fnum(num(a.data.margin)), fnum(articlePrice(a, all)), fnum(num(a.data.vat)), a.data.desc])]);
   $('[data-act=imp]').onclick = () => importLibrary(all);
@@ -158,6 +168,21 @@ route('library', async () => {
     toast(`${n} articles indexés`); render();
   };
 });
+
+// Classer les articles non classés : catégorie proposée d'après la désignation, revue avant d'enregistrer
+async function libAutoLots(all) {
+  const todo = all.filter((a) => !LOTS[a.data.lot]).map((a) => ({ a, k: guessLot(`${a.data.name} ${a.data.category || ''} ${a.data.desc || ''}`) }));
+  const found = todo.filter((x) => x.k);
+  if (!found.length) return toast('Aucune catégorie évidente : classez-les en les cochant (« Classer dans… »)', 4000);
+  const m = modal(`${mhead('Classer les articles')}<div class="m-body"><p>${found.length} article(s) sur ${todo.length} non classé(s) ont une catégorie évidente d'après leur désignation. Décochez ceux qui ne conviennent pas ; les autres restent « Non classé ».</p>
+    <table class="dt"><thead><tr><th></th><th>Article</th><th>Catégorie proposée</th></tr></thead><tbody>${found.map((x, i) => `<tr><td><input type="checkbox" data-al="${i}" checked></td><td>${esc(x.a.data.name)}</td><td><select data-ak="${i}">${Object.entries(LOTS).map(([k, l]) => `<option value="${k}" ${k === x.k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table></div>
+    <div class="m-foot"><span class="grow"></span><button class="btn" data-close>Annuler</button><button class="btn primary" data-ok>Classer</button></div>`, { wide: true });
+  $('[data-ok]', m.el).onclick = async (ev) => {
+    ev.target.disabled = true; let n = 0;
+    for (const [i, x] of found.entries()) { if (!$(`[data-al="${i}"]`, m.el).checked) continue; x.a.data.lot = $(`[data-ak="${i}"]`, m.el).value; await persist('article', x.a, { silent: true }); n++; }
+    m.close(); toast(`${n} article(s) classé(s)`); render();
+  };
+}
 
 // Ranger la bibliothèque : les articles créés automatiquement sont mis de côté (récupérables), leurs prix payés gardés
 // dans les « Prix d'achat ». Ceux qui servent dans un ouvrage, et ceux que vous avez revus vous-même, restent.
@@ -417,7 +442,7 @@ route('quote', async (id) => {
   drawTot();
   $('[data-act=head]').onclick = (e) => { if (!e.target.closest('a')) quoteHead(q, contacts, projects, render); };
   const nav = $('[data-newav]'); if (nav) nav.onclick = async () => { await save.flush(); createAvenant(q); };
-  const gea = $('[data-goea]'); if (gea) gea.onclick = async () => { await save.flush(); const prev = (await db.list('invoice')).filter((i) => invOfQuotes(i, [parent.id])); progressInvoice(parent, prev, { project_id: parent.project_id, data: { quoteId: parent.id, clientId: parent.data.clientId, reverse: !!parent.data.reverse, title: parent.data.title } }); };
+  const gea = $('[data-goea]'); if (gea) gea.onclick = async () => { await save.flush(); const prev = (await db.list('invoice', { all: true })).filter((i) => invOfQuotes(i, [parent.id])); progressInvoice(parent, prev, { project_id: parent.project_id, data: { quoteId: parent.id, clientId: parent.data.clientId, reverse: !!parent.data.reverse, title: parent.data.title } }); };
   $$('[data-st]').forEach((b) => {
     b.onclick = async () => {
       await save.flush();
@@ -559,7 +584,7 @@ async function invoiceFromQuote(q) {
       { label: 'Facturer cet avenant à part', run: () => invoiceFromQuote({ ...q, _direct: true }) },
     ]);
   }
-  const prev = (await db.list('invoice')).filter((i) => invOfQuotes(i, [q.id]));
+  const prev = (await db.list('invoice', { all: true })).filter((i) => invOfQuotes(i, [q.id]));
   const d = q.data; const disc = discPct(d) / 100; const qt = totals(d);
   const base = { project_id: q.project_id, data: { quoteId: q.id, clientId: d.clientId, reverse: !!d.reverse, title: d.title } };
   const many = qt.vats.length > 1;
@@ -1223,11 +1248,12 @@ route('order', async (id) => {
 
 // ---------------------------------------------------------------- États d'avancement (liste générale et par chantier)
 async function newProgress(projectId) {
-  const quotes = (await db.list('quote')).filter((q) => q.data.status === 'accepte' && (!projectId || +q.project_id === +projectId));
+  const quotes = (await db.list('quote', projectId ? { project: projectId, lite: true } : { lite: true })).filter((q) => q.data.status === 'accepte' && (!projectId || +q.project_id === +projectId));
   if (!quotes.length) return toast(projectId ? 'Aucun devis accepté sur ce chantier' : 'Aucun devis accepté : l\'état d\'avancement se fait sur un devis accepté', 4500);
   const start = async (q, more = []) => {
     const ids = [q.id, ...more.map((x) => x.id)];
-    const prev = (await db.list('invoice')).filter((i) => invOfQuotes(i, ids));
+    // factures du chantier (complètes, sans limite de date) : les cumuls des états précédents
+    const prev = (await db.list('invoice', q.project_id ? { project: q.project_id } : { all: true })).filter((i) => invOfQuotes(i, ids));
     const title = more.length ? (byId(await db.list('project'), q.project_id) || { data: {} }).data.name || q.data.title : q.data.title;
     progressInvoice(q, prev, { project_id: q.project_id, data: { quoteId: q.id, clientId: q.data.clientId, reverse: !!q.data.reverse, title } }, null, more);
   };
@@ -1252,7 +1278,8 @@ async function newProgress(projectId) {
   sum();
 }
 async function progressList(el, projectId) {
-  const [invoices, contacts, projects, quotes] = await Promise.all([db.list('invoice', projectId ? { project: projectId } : undefined), db.list('contact'), db.list('project'), db.list('quote')]);
+  // listes allégées (sans les lignes) : la liste n'affiche que totaux et statuts ; le document complet s'ouvre au clic
+  const [invoices, contacts, projects, quotes] = await Promise.all([db.list('invoice', projectId ? { project: projectId, lite: true } : { lite: true }), db.list('contact'), db.list('project'), db.list('quote', { lite: true })]);
   const rows = invoices.filter((i) => i.data.kind === 'situation');
   const toolbar = `<button class="btn primary" data-act="nea">${I.plus} Nouvel état d'avancement</button>`;
   const stOf = (i) => (isEA(i) ? invDisp(i).k : 'facture');

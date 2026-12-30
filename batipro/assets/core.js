@@ -89,32 +89,36 @@ const noProforma = (l) => l.filter((x) => !x.data || x.data.kind !== 'proforma')
 const noEstimate = (l) => l.filter((x) => !x.data || !x.data.estimate);
 // plusieurs types en une requête ; sans chantier, chaque liste rejoint la mémoire (et en sort si elle y est déjà)
 const LITE_TYPES = ['quote', 'invoice', 'order'];
+// types servis allégés dans les listes (les achats : sans leurs lignes d'articles) ; clé de cache distincte de la version complète
+const LITE_ANY = [...LITE_TYPES, 'expense'];
 // Élément venu d'une liste « lite » (résumé, sans ses lignes) : on charge le document complet avant de s'en servir
 // le document a-t-il des lignes chiffrées ? (aussi pour un résumé « lite »)
 const docItems = (d) => (d && d._lite ? num(d._items) : ((d && d.lines) || []).filter((l) => l.kind === 'item').length);
 async function fullOf(type, it) { return it && it.data && it.data._lite ? db.get(type, it.id) : it; }
 async function fullList(type, list) { return (list || []).some((x) => x.data && x.data._lite) ? Promise.all(list.map((x) => fullOf(type, x))) : list; }
-async function dbMany(types, project, lite) {
-  const L = lite ? '&lite=1' : ''; const key = (t) => `T:${t}${lite && LITE_TYPES.includes(t) ? '&lite=1' : ''}`;
+async function dbMany(types, project, lite, all) {
+  const A = all ? '&all=1' : '';
+  const L = (lite ? '&lite=1' : '') + A; const key = (t) => `T:${t}${lite && LITE_ANY.includes(t) ? '&lite=1' : ''}${A}`;
   if (project != null) return dbcGet(`M:${types.join(',')}:${project}${L}`, `items&types=${types.join(',')}&project=${project}${L}`);
   const miss = types.filter((t) => !dbcFresh(key(t)));
   if (miss.length) {
     const at = Date.now(); const p = api('GET', `items&types=${miss.join(',')}${L}`);
     miss.forEach((t) => { const e = { at, p: p.then((r) => r[t] || []) }; DBC.set(key(t), e); e.p.catch(() => { if (DBC.get(key(t)) === e) DBC.delete(key(t)); }); });
   }
-  const lists = await Promise.all(types.map((t) => dbcGet(key(t), `items/${t}${lite && LITE_TYPES.includes(t) ? '&lite=1' : ''}`)));
+  const lists = await Promise.all(types.map((t) => dbcGet(key(t), `items/${t}${lite && LITE_ANY.includes(t) ? '&lite=1' : ''}${A}`)));
   return Object.fromEntries(types.map((t, i) => [t, lists[i]]));
 }
 const db = {
   // opt.lite : devis / factures / commandes sans leurs lignes (résumé des totaux) – pour les listes ; jamais pour modifier un document
-  list: (type, opt = {}) => { const L = (opt.lite && LITE_TYPES.includes(type) ? '&lite=1' : '') + (opt.last ? `&last=${+opt.last}` : ''); return (opt.project == null && opt.parent == null ? dbcGet(`T:${type}${L}`, `items/${type}${L}`) : dbcGet(`L:${type}:${opt.project}:${opt.parent}${L}`, `items/${type}${opt.project != null ? `&project=${opt.project}` : ''}${opt.parent != null ? `&parent=${opt.parent}` : ''}${L}`)).then((r) => (type === 'invoice' && !opt.proforma && Array.isArray(r) ? noProforma(r) : type === 'quote' && !opt.estimate && Array.isArray(r) ? noEstimate(r) : r)); },
-  many: (types, project, opt = {}) => dbMany(types, project, !!opt.lite).then((r) => { if (r && Array.isArray(r.invoice)) r.invoice = noProforma(r.invoice); if (r && Array.isArray(r.quote)) r.quote = noEstimate(r.quote); return r; }),
+  // opt.all (ou « Tout l'historique » choisi) : aussi les vieux documents clôturés (sinon : exercice en cours et précédent + tout ce qui est ouvert)
+  list: (type, opt = {}) => { const L = (opt.lite && LITE_ANY.includes(type) ? '&lite=1' : '') + (opt.last ? `&last=${+opt.last}` : '') + (opt.all || S.histAll ? '&all=1' : ''); return (opt.project == null && opt.parent == null ? dbcGet(`T:${type}${L}`, `items/${type}${L}`) : dbcGet(`L:${type}:${opt.project}:${opt.parent}${L}`, `items/${type}${opt.project != null ? `&project=${opt.project}` : ''}${opt.parent != null ? `&parent=${opt.parent}` : ''}${L}`)).then((r) => (type === 'invoice' && !opt.proforma && Array.isArray(r) ? noProforma(r) : type === 'quote' && !opt.estimate && Array.isArray(r) ? noEstimate(r) : r)); },
+  many: (types, project, opt = {}) => dbMany(types, project, !!opt.lite, !!(opt.all || S.histAll)).then((r) => { if (r && Array.isArray(r.invoice)) r.invoice = noProforma(r.invoice); if (r && Array.isArray(r.quote)) r.quote = noEstimate(r.quote); return r; }),
   get: (type, id) => api('GET', `items/${type}/${id}`),
   async save(type, it, opt = {}) {
     // élément venu d'une liste « lite » (sans ses lignes) : on repart du document complet et on y reporte les champs modifiés
     if (it.id && it.data && it.data._lite) {
       const full = await api('GET', `items/${type}/${it.id}`);
-      const { _lite, ...changed } = it.data; delete changed.lines; delete changed.progressRows;
+      const { _lite, _items, ...changed } = it.data; delete changed.lines; delete changed.progressRows; delete changed.items;
       it.data = Object.assign(full.data || {}, changed);
     }
     // résumé des totaux gardé avec le document : les listes l'affichent sans charger toutes les lignes
@@ -262,9 +266,10 @@ const I = {
 // Rubrique : [libellé, lien, ...autres débuts d'adresse qui appartiennent à la rubrique]
 const SPACES = [
   { k: 'today', l: "Aujourd'hui", i: 'sun', h: '#/dashboard', sec: [["Aujourd'hui", '#/dashboard'], ['Tâches', '#/tasks'], ['Planning chantiers', '#/planning/projects']] },
-  { k: 'deals', l: 'Affaires', i: 'target', h: '#/quotes', sec: [['Devis', '#/quotes', '#/quote/'], ['Opportunités', '#/opportunities'], ['Prix et ouvrages', '#/library']] },
+  { k: 'deals', l: 'Affaires', i: 'target', h: '#/quotes', sec: [['Devis', '#/quotes', '#/quote/'], ['Opportunités', '#/opportunities']] },
+  { k: 'prices', l: 'Prix', i: 'book', h: '#/library', sec: [['Bibliothèque de prix', '#/library'], ['Prix d\'achat', '#/buyprices']] },
   { k: 'works', l: 'Chantiers', i: 'crane', h: '#/projects', sec: [['Chantiers', '#/projects', '#/project/'], ['Interventions', '#/interventions', '#/intervention/'], ['Installations', '#/installations', '#/installation/'], ['Fiches techniques', '#/fiches', '#/fiche/'], ['Dossiers de fin', '#/fiches/dossiers', '#/dossier/']] },
-  { k: 'money', l: 'Argent', i: 'coins', h: '#/invoices', sec: [['Factures', '#/invoices', '#/invoice/'], ['États d\'avancement', '#/progress'], ['Paiements', '#/payments'], ['Achats', '#/expenses', '#/purchase/', '#/expense/'], ['Prix d\'achat', '#/buyprices'], ['Commandes', '#/orders/fournisseur', '#/order/'], ['Sous-traitance', '#/orders/soustraitant'], ['Commandes reçues', '#/received', '#/received/'], ['Demandes de facture', '#/resp/demandes'], ['Chiffres', '#/stats'], ['Envoyer au comptable', '#/export']] },
+  { k: 'money', l: 'Argent', i: 'coins', h: '#/invoices', sec: [['Factures', '#/invoices', '#/invoice/'], ['États d\'avancement', '#/progress'], ['Paiements', '#/payments'], ['Achats', '#/expenses', '#/purchase/', '#/expense/'], ['Commandes', '#/orders/fournisseur', '#/order/'], ['Sous-traitance', '#/orders/soustraitant'], ['Commandes reçues', '#/received', '#/received/'], ['Demandes de facture', '#/resp/demandes'], ['Chiffres', '#/stats'], ['Envoyer au comptable', '#/export']] },
   { k: 'people', l: 'Carnet', i: 'people', h: '#/contacts/client', sec: [['Clients', '#/contacts/client', '#/contact/'], ['Prospects', '#/contacts/prospect'], ['Fournisseurs', '#/contacts/fournisseur'], ['Sous-traitants', '#/contacts/soustraitant'], ['Tous', '#/contacts/all']] },
   // ouvriers et sous-traitants : leurs chantiers, heures, bons de commande, rapports
   { k: 'crew', l: 'Équipe', i: 'helmet', h: '#/crew', sec: [['Personnes', '#/crew', '#/crew/'], ['Pointage', '#/hr/timesheets'], ['Planning équipes', '#/planning/team'], ['Rapports terrain', '#/reports', '#/report/'], ['Absences', '#/hr/absences'], ['Personnel (RH)', '#/hr/staff'], ['Responsables', '#/resp', '#/resp/']] },
@@ -393,6 +398,15 @@ async function notifList() {
   if (r.unread) { api('POST', 'notifs/read').catch(() => {}); S.unread = 0; notifBadge(); }
 }
 
+// Listes des grosses firmes : par défaut l'exercice en cours et le précédent + tout ce qui est encore ouvert ;
+// les vieux documents clôturés à la demande (choix gardé jusqu'à la déconnexion / au rechargement)
+const HIST_PAGES = ['quotes', 'invoices', 'progress', 'payments', 'expenses', 'orders', 'hr', 'contact', 'contacts'];
+function histBand() {
+  const seg = location.hash.replace(/^#\/?/, '').split(/[/?]/)[0];
+  if (!S.horizon || !HIST_PAGES.includes(seg) || isField()) return '';
+  return S.histAll ? `<div class="hist-band">Tout l'historique est affiché.<button class="btn sm ghost" data-histall>Revenir aux documents récents</button></div>`
+    : `<div class="hist-band">Documents depuis le ${fmtDate(S.horizon)}, et plus anciens s'ils sont encore ouverts (non payés, en attente, chantier en cours).<button class="btn sm ghost" data-histall>Tout l'historique</button></div>`;
+}
 // page = { active, title, icon, actions, body, back, sub, tabs }
 function layout(p) {
   document.body.classList.remove('wiz'); document.body.classList.toggle('simple', isSimple());
@@ -410,10 +424,12 @@ function layout(p) {
         <div class="top-actions">${p.actions || ''}</div>
       </header>
       ${p.tabs ? `<nav class="tabs">${p.tabs}</nav>` : ''}
+      ${histBand()}
       <section class="page" id="page">${p.body || ''}</section>
     </main>
     ${bottomNav(cur)}
   </div>`;
+  const hb = $('[data-histall]'); if (hb) hb.onclick = () => { S.histAll = !S.histAll; dbcClear(); render(); };
   bindShell();
   notifBadge();
   mobileActions();
@@ -795,7 +811,7 @@ async function switchFirm(id) {
 async function boot() {
   try {
     const b = await api('GET', 'bootstrap');
-    S.testMode = !!b.testMode;
+    S.testMode = !!b.testMode; S.horizon = b.horizon || null; // historique allégé : début de la période chargée par défaut
     if (typeof siteBootSave === 'function') siteBootSave(b);
     Object.assign(S, { me: b.user, users: b.users, settings: b.settings || {}, firm: b.firm || {}, edition: b.edition || 'avance', ai: !!b.ai, translate: !!b.translate, field: b.field || null, sub: b.sub || { status: 'free' }, ready: true });
     document.title = (S.settings.company || {}).appName || (S.settings.company || {}).name || 'BâtiPro';

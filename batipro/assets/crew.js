@@ -20,7 +20,13 @@ function crewSites(k, x, m) {
   if (k === 'c') m.order.forEach((o) => { if (+o.data.supplierId === x.id && o.data.status !== 'annulee') add(o.project_id, 'bon de commande'); });
   return why;
 }
-const crewHours = (k, x, m) => m.timesheet.filter((t) => (k === 'e' ? +t.data.employeeId === x.id : +t.data.contactId === x.id));
+// heures regroupées par personne une seule fois par chargement (des centaines de personnes × des centaines de milliers d'heures)
+const CREW_H = new WeakMap();
+const crewHours = (k, x, m) => {
+  let g = CREW_H.get(m.timesheet);
+  if (!g) { g = { e: groupBy(m.timesheet, (t) => +t.data.employeeId || 0), c: groupBy(m.timesheet, (t) => +t.data.contactId || 0) }; CREW_H.set(m.timesheet, g); }
+  return [...(g[k === 'e' ? 'e' : 'c'].get(x.id) || [])];
+};
 // bons de commande émis à son nom (les brouillons ne sont pas encore partis)
 const crewOrders = (k, x, m) => (k === 'c' ? m.order.filter((o) => +o.data.supplierId === x.id && o.data.status !== 'brouillon') : []);
 const crewDue = (orders) => orders.filter((o) => !['facturee', 'annulee'].includes(o.data.status)).reduce((s, o) => s + totals(o.data).base, 0);

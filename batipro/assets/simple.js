@@ -345,7 +345,7 @@ async function emitSimple(it, client) {
       const orig = await db.get('invoice', +d.refInvoiceId); const st = invState(orig);
       const amt = Math.min(st.rest, Math.abs(totals(d).total));
       if (amt > 0.005) { orig.data.payments = [...(orig.data.payments || []), { date: today(), amount: r2(amt), method: 'Note de crédit', note: `Note de crédit ${it.number}` }]; }
-      const sumCn = (await db.list('invoice')).filter((x) => x.data.kind === 'avoir' && x.data.status === 'emise' && +x.data.refInvoiceId === orig.id).reduce((sum, x) => sum + Math.abs(totals(x.data).total), 0);
+      const sumCn = (await db.list('invoice', { all: true })).filter((x) => x.data.kind === 'avoir' && x.data.status === 'emise' && +x.data.refInvoiceId === orig.id).reduce((sum, x) => sum + Math.abs(totals(x.data).total), 0);
       if (sumCn >= totals(orig.data).total - 0.01) orig.data.creditedBy = it.id;
       else orig.data.creditNotes = [...new Set([...(orig.data.creditNotes || []), it.id])];
       await persist('invoice', orig, { silent: true });
@@ -658,7 +658,7 @@ async function docSimple(kind, id) {
     if (a === 'credit') return go(`#/s/avoir/${it.id}`);
     if (a === 'corr') return go(`#/s/doc/facture/${d.correctionId}`);
     if (a === 'qedit') { if (d.status === 'accepte' && !confirm('Ce devis est accepté par le client. Le modifier quand même ? (Prévenez le client.)')) return; return go(`#/s/devis/${it.id}/travail`); }
-    if (a === 'qdel') { const inv = (await db.list('invoice')).filter((x) => +x.data.quoteId === it.id); if (!confirm(inv.length ? `Ce devis a ${inv.length} facture(s). Supprimer quand même le devis ? (les factures restent)` : 'Supprimer ce devis ?')) return; return sDeleteDraft('quote', it, null, () => go('#/s/liste/devis')); }
+    if (a === 'qdel') { const inv = (await db.list('invoice', { all: true })).filter((x) => +x.data.quoteId === it.id); if (!confirm(inv.length ? `Ce devis a ${inv.length} facture(s). Supprimer quand même le devis ? (les factures restent)` : 'Supprimer ce devis ?')) return; return sDeleteDraft('quote', it, null, () => go('#/s/liste/devis')); }
     if (a === 'del') return sDeleteDraft(typ, it, null, () => go(`#/s/liste/${kind === 'devis' ? 'devis' : 'factures'}`));
     if (a === 'pay') return go(`#/s/paye/${it.id}`);
     if (a === 'mail') return go(`#/print/${typ}/${it.id}?${sVar(typ, d) ? 'v=simple&' : ''}mail=1`);

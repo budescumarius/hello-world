@@ -148,6 +148,8 @@ switch ($seg[0] ?? '') {
         $bk = setting('backup', [], 1) ?: [];
         if (saas_cfg()['enabled'] && (setting('saas_daily', '', 1) !== date('Y-m-d'))) { set_setting('saas_daily', date('Y-m-d'), 1); try { saas_daily(); } catch (Throwable $e) { error_log('[batipro abonnements] ' . $e->getMessage()); } }
         if (empty($bk['at']) || time() - strtotime((string)$bk['at']) > 26 * 3600) register_shutdown_function(function () { if (function_exists('fastcgi_finish_request')) fastcgi_finish_request(); try { backup_auto(); } catch (Throwable $e) { error_log('[batipro sauvegarde] ' . $e->getMessage()); } });
+        // colonnes de l'historique remplies petit à petit, après la réponse (grosses bases : quelques secondes par connexion)
+        register_shutdown_function(function () { if (function_exists('fastcgi_finish_request')) fastcgi_finish_request(); try { hz_backfill(6.0); } catch (Throwable $e) { error_log('[batipro historique] ' . $e->getMessage()); } });
         $users = q('SELECT id, name, email, role, active, color, last_login, (totp IS NOT NULL) AS has2fa FROM users WHERE company_id = ? ORDER BY name', [cid()])->fetchAll();
         foreach ($users as &$x) { $x['id'] = (int)$x['id']; $x['active'] = (int)$x['active']; $x['has2fa'] = (int)$x['has2fa']; }
         unset($x);
@@ -180,7 +182,7 @@ switch ($seg[0] ?? '') {
         }
         out(['user' => $u, 'users' => $users, 'settings' => $settings, 'version' => APP_VERSION,
             'firm' => ['id' => (int)$firm['id'], 'name' => $firm['name'], 'own' => cid() === $u['company_id']], 'edition' => edition(), 'ai' => edition() === 'simple' || is_chef($u) ? false : ai_ready(), 'translate' => ai_ready(),
-            'sub' => sub_state(cid()) + ['super' => (bool)$u['super']], 'testMode' => test_mode()]);
+            'sub' => sub_state(cid()) + ['super' => (bool)$u['super']], 'testMode' => test_mode(), 'horizon' => hz_ready() ? hz_from() : null]);
 
     // ------------------------------------------------------------ Utilisateurs
     case 'users':
@@ -299,6 +301,7 @@ switch ($seg[0] ?? '') {
             $sql = 'SELECT * FROM items WHERE company_id = ? AND type IN (' . implode(',', array_fill(0, count($types), '?')) . ')';
             $args = array_merge([cid()], $types);
             if (isset($_GET['project'])) { $sql .= ' AND project_id = ?'; $args[] = (int)$_GET['project']; }
+            elseif (empty($_GET['all']) && array_intersect($types, HZ_TYPES) && hz_ready()) $sql .= " AND (type NOT IN ('" . implode("','", HZ_TYPES) . "') OR " . hz_cond() . ')';
             $plain = !$field && !$chef;
             stream_items($sql . ' ORDER BY type, id', $args, array_fill_keys($types, true), $plain ? null : $see, $plain ? null : $view, !empty($_GET['lite']));
         }
@@ -309,6 +312,8 @@ switch ($seg[0] ?? '') {
             $sql = 'SELECT * FROM items WHERE company_id = ? AND type = ?'; $args = [cid(), $type];
             if (isset($_GET['project'])) { $sql .= ' AND project_id = ?'; $args[] = (int)$_GET['project']; }
             if (isset($_GET['parent'])) { $sql .= ' AND parent_id = ?'; $args[] = (int)$_GET['parent']; }
+            // historique : vieux documents clôturés chargés seulement sur demande (« Tout l'historique », statistiques, exports)
+            if (!isset($_GET['project']) && !isset($_GET['parent']) && empty($_GET['all']) && in_array($type, HZ_TYPES, true) && hz_ready()) $sql .= ' AND ' . hz_cond();
             $plain = !$field && !$chef;
             $last = max(0, min(1000, (int)($_GET['last'] ?? 0)));
             if ($last) $sql = "SELECT * FROM ($sql ORDER BY id DESC LIMIT $last) x";
@@ -344,8 +349,9 @@ switch ($seg[0] ?? '') {
             $number = null;
             if (isset(NUMBERED[$type])) $number = make_number($type === 'quote' && is_array($data) && !empty($data['estimate']) ? 'estimate' : $type);
             if ($type === 'point' && $pid) $number = (string)next_counter("point-$pid");
-            q('INSERT INTO items (company_id, type, project_id, parent_id, number, data, lite, version, created_by, updated_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,1,?,?,?,?)',
-              [cid(), $type, $pid, $parent, $number, json_encode($data, JSON_UNESCAPED_UNICODE), lite_json($type, $data), $me['id'], $me['id'], now(), now()]);
+            hz_schema(); [$hdt, $hop] = hz_meta($type, $data);
+            q('INSERT INTO items (company_id, type, project_id, parent_id, number, data, lite, dt, op, version, created_by, updated_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?,?)',
+              [cid(), $type, $pid, $parent, $number, json_encode($data, JSON_UNESCAPED_UNICODE), lite_json($type, $data), $hdt, $hop, $me['id'], $me['id'], now(), now()]);
             $nid = (int)db()->lastInsertId();
             db()->commit();
             log_activity($me['id'], 'create', $type, $nid, $pid ?? ($type === 'project' ? $nid : null), $data['name'] ?? $data['title'] ?? $number);
@@ -394,8 +400,9 @@ switch ($seg[0] ?? '') {
             $data = array_key_exists('data', $b) ? json_encode($b['data'], JSON_UNESCAPED_UNICODE) : $cur['data'];
             $pid = array_key_exists('project_id', $b) ? ($b['project_id'] === null || $b['project_id'] === '' ? null : (int)$b['project_id']) : $cur['project_id'];
             $number = array_key_exists('number', $b) ? $b['number'] : $cur['number'];
-            q('UPDATE items SET data = ?, lite = ?, project_id = ?, number = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?',
-              [$data, lite_json($type, json_decode($data, true)), $pid, $number, $me['id'], now(), $id]);
+            hz_schema(); [$hdt, $hop] = hz_meta($type, json_decode($data, true));
+            q('UPDATE items SET data = ?, lite = ?, dt = ?, op = ?, project_id = ?, number = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?',
+              [$data, lite_json($type, json_decode($data, true)), $hdt, $hop, $pid, $number, $me['id'], now(), $id]);
             $d = json_decode($data, true) ?: [];
             if (empty($b['silent'])) log_activity($me['id'], 'update', $type, $id, $pid !== null ? (int)$pid : ($type === 'project' ? $id : null), $d['name'] ?? $d['title'] ?? $number);
             $row = q('SELECT * FROM items WHERE id = ?', [$id])->fetch();

@@ -187,7 +187,7 @@ function eaRefundUpdate(lines) {
 }
 // Déduire (rembourser) une partie d'un acompte qui n'est pas lié au devis : choix de l'acompte, % ou montant, réparti par taux de TVA
 async function eaDeductAcompte(it, done) {
-  const d = it.data; const [all, contacts] = await Promise.all([db.list('invoice'), db.list('contact')]);
+  const d = it.data; const [all, contacts] = await Promise.all([db.list('invoice', { all: true }), db.list('contact')]);
   const acs = all.filter((i) => i.data.kind === 'acompte' && i.data.status === 'emise' && !(invQuoteIds(it).length && invOfQuotes(i, invQuoteIds(it))));
   const list = [...acs.filter((i) => +i.data.clientId === +d.clientId), ...acs.filter((i) => +i.data.clientId !== +d.clientId)];
   if (!list.length) return toast('Aucune facture d\'acompte validée à déduire', 4000);
@@ -425,7 +425,7 @@ route('invoice', async (id, tab = 'informations') => {
     }
     foot();
     const pg = $('[data-prog]', body);
-    if (pg) pg.onclick = async () => { const e = eaState(it); if (['envoye', 'approuve'].includes(e.k) && !confirm(`Cet état a déjà été ${e.k === 'approuve' ? 'approuvé par' : 'envoyé à'} votre client. Le modifier ? Il faudra le lui renvoyer pour approbation.`)) return; const q = await db.get('quote', +d.quoteId); const others = (await db.list('invoice')).filter((x) => invOfQuotes(x, invQuoteIds(it)) && x.id !== it.id); progressInvoice(q, others, { project_id: it.project_id, data: {} }, it); };
+    if (pg) pg.onclick = async () => { const e = eaState(it); if (['envoye', 'approuve'].includes(e.k) && !confirm(`Cet état a déjà été ${e.k === 'approuve' ? 'approuvé par' : 'envoyé à'} votre client. Le modifier ? Il faudra le lui renvoyer pour approbation.`)) return; const q = await db.get('quote', +d.quoteId); const others = (await db.list('invoice', { all: true })).filter((x) => invOfQuotes(x, invQuoteIds(it)) && x.id !== it.id); progressInvoice(q, others, { project_id: it.project_id, data: {} }, it); };
   }
 
   if (tab === 'totaux') {

@@ -126,6 +126,8 @@ function stream_items(string $sql, array $args, ?array $group = null, ?callable 
     while ($r = $st->fetch(PDO::FETCH_ASSOC)) {
         if ($see && !$see($r)) continue;
         $isLite = $lite && in_array($r['type'], LITE_TYPES, true) && (($r['lite'] ?? null) !== null || str_contains((string)$r['data'], '"_sum"'));
+        // factures d'achat dans les listes : sans leurs lignes d'articles ni leur journal (gros volume, inutiles pour une liste)
+        if ($lite && $r['type'] === 'expense') { $ed = json_decode((string)$r['data'], true) ?: []; if (isset($ed['items']) || isset($ed['history'])) { $ed['_items'] = count((array)($ed['items'] ?? [])); unset($ed['items'], $ed['history'], $ed['ocr'], $ed['text']); $ed['_lite'] = true; $r['data'] = json_encode($ed, JSON_UNESCAPED_UNICODE); } }
         if ($isLite && ($r['lite'] ?? null) !== null) { $r['data'] = $r['lite']; $isLite = false; }
         if ($view) { $v = $view($r); if ($isLite && is_array($v['data'])) $v['data'] = lite_data($v['data']); $j = json_encode($v, JSON_UNESCAPED_UNICODE); }
         elseif ($isLite) { $r['data'] = json_encode(lite_data(json_decode((string)$r['data'], true) ?: []), JSON_UNESCAPED_UNICODE); $j = row_json($r); }
@@ -1041,7 +1043,9 @@ function daily_reminders(bool $force = false): array {
         if (setting('remind_done') === $day) return [];
     }
     set_setting('remind_done', $day);
-    $items = q("SELECT type, project_id, data FROM items WHERE company_id = ? AND type IN ('timesheet', 'absence', 'phase', 'assign')", [cid()])->fetchAll();
+    // heures et planning du jour seulement (jamais tout l'historique des heures : des centaines de milliers de lignes)
+    $like = '%"date":"' . $day . '"%';
+    $items = q("SELECT type, project_id, data FROM items WHERE company_id = ? AND (type IN ('absence', 'phase') OR (type IN ('timesheet', 'assign') AND data LIKE ?))", [cid(), $like])->fetchAll();
     $missing = []; $byChef = [];
     foreach (q("SELECT id, name, email, role, 0 AS super FROM users WHERE company_id = ? AND active = 1 AND role IN ('ouvrier', 'soustraitant')", [cid()])->fetchAll() as $u) {
         $u['id'] = (int)$u['id']; $u['super'] = 0;
@@ -1149,3 +1153,5 @@ function backup_auto(bool $force = false): ?string {
     set_setting('backup', $st, 1);
     return $file;
 }
+
+require_once __DIR__ . '/horizon.php'; // historique des grosses firmes : listes allégées (voir horizon.php)

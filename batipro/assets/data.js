@@ -143,17 +143,30 @@ function invState(inv) {
   return { t, paid, rest, s };
 }
 const lid = () => Math.random().toString(36).slice(2, 10);
+// regroupe une liste par clé en une seule passe (au lieu d'un filtre par élément : indispensable avec des dizaines de milliers de lignes)
+function groupBy(list, key) { const m = new Map(); for (const x of list) { const k = key(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; }
 // Coût horaire de la main d'œuvre (déboursé €/h, Paramètres → Entreprise) : utilisé par les ouvrages
 const moRate = () => num((S.settings.company || {}).moRate);
 // Prix d'un article de bibliothèque ; un ouvrage additionne ses composants (avec % de pertes) et ses heures de main d'œuvre
+// index id → article et coûts déjà calculés, par liste chargée (une page de bibliothèque recalcule des milliers de fois
+// les mêmes ouvrages : tri, colonnes, prix) ; une nouvelle liste (rechargement) repart de zéro
+const ART_IDX = new WeakMap();
+function artIdx(all) {
+  let x = ART_IDX.get(all);
+  if (!x || x.n !== all.length || x.rate !== moRate()) { x = { n: all.length, rate: moRate(), by: new Map(all.map((a) => [a.id, a])), cost: new Map() }; ART_IDX.set(all, x); }
+  return x;
+}
 function articleCost(a, all, depth = 0) {
   const d = a.data;
+  const ix = Array.isArray(all) ? artIdx(all) : null;
+  // ouvrage déjà calculé avec cette liste (l'article modifié dans une fenêtre n'a pas d'id : jamais mémorisé)
+  if (ix && a.id && ix.by.get(a.id) === a && ix.cost.has(a.id)) return ix.cost.get(a.id);
   // article simple, ou ouvrage sans composant ni heures : le déboursé encodé tel quel
   if (d.kind !== 'ouvrage' || !((d.components || []).length || num(d.moHours)) || depth > 4) return { cost: num(d.cost), costBy: { [d.kind === 'ouvrage' ? 'divers' : d.kind || 'divers']: num(d.cost) } };
   const costBy = {}; let cost = 0;
   if (num(d.moHours)) { const mo = num(d.moHours) * moRate(); cost += mo; costBy.mo = mo; }
   for (const c of d.components || []) {
-    const sub = all.find((x) => x.id === +c.articleId);
+    const sub = ix ? ix.by.get(+c.articleId) : all.find((x) => x.id === +c.articleId);
     if (!sub) continue;
     const r = articleCost(sub, all, depth + 1);
     const q = num(c.qty) * (1 + num(c.loss) / 100);
@@ -161,7 +174,26 @@ function articleCost(a, all, depth = 0) {
     for (const [k, v] of Object.entries(r.costBy)) costBy[k] = (costBy[k] || 0) + v * q;
   }
   for (const k of Object.keys(costBy)) costBy[k] = r2(costBy[k] * 1e4) / 1e4;
-  return { cost: r2(cost * 1e4) / 1e4, costBy };
+  const res = { cost: r2(cost * 1e4) / 1e4, costBy };
+  if (ix && a.id && ix.by.get(a.id) === a && depth === 0) ix.cost.set(a.id, res);
+  return res;
+}
+// Grandes catégories de la bibliothèque (construction générale) : 5 lots, sans sous-catégorie
+const LOTS = { go: 'Gros œuvre', tf: 'Toiture & façade', tech: 'Techniques', fin: 'Finitions', ext: 'Extérieurs & divers' };
+const LOT_COLORS = { go: '#c2410c', tf: '#7048e8', tech: '#0c8599', fin: '#2f9e44', ext: '#868e96' };
+const LOT_WORDS = {
+  go: ['demol', 'terrass', 'fondation', 'semelle', 'beton', 'béton', 'coffrage', 'ferraill', 'armature', 'treillis', 'macon', 'maçon', 'bloc', 'brique', 'parpaing', 'mortier', 'ciment', 'dalle', 'hourdis', 'linteau', 'poutre', 'colonne', 'mur porteur', 'stabilit', 'egout', 'égout', 'radier', 'gros oeuvre', 'gros œuvre', 'etanconn', 'étançonn', 'chape de compression'],
+  tf: ['toit', 'tuile', 'ardoise', 'charpente', 'chevron', 'latte', 'zinc', 'gouttiere', 'gouttière', 'descente', 'corniche', 'roofing', 'epdm', 'étanchéité toit', 'facade', 'façade', 'crepi', 'crépi', 'bardage', 'parement', 'enduit exterieur', 'enduit extérieur', 'isolation toit', 'sarking', 'velux', 'fenetre de toit', 'fenêtre de toit'],
+  tech: ['electri', 'électri', 'cable', 'câble', 'prise', 'interrupteur', 'tableau', 'eclairage', 'éclairage', 'luminaire', 'sanitaire', 'plomb', 'tuyau', 'tube cuivre', 'evacuation', 'évacuation', 'wc', 'lavabo', 'douche', 'baignoire', 'chauff', 'chaudiere', 'chaudière', 'radiateur', 'pompe a chaleur', 'pompe à chaleur', 'ventil', 'vmc', 'climati', 'boiler', 'photovolta', 'domotique'],
+  fin: ['platre', 'plâtre', 'plafonn', 'gyproc', 'cloison', 'faux plafond', 'chape', 'carrel', 'faience', 'faïence', 'joint', 'plinthe', 'parquet', 'sol ', 'revetement', 'revêtement', 'peint', 'enduit', 'tapiss', 'menuiserie int', 'porte int', 'escalier', 'isolation int', 'finition', 'silicone', 'vernis'],
+  ext: ['amenagement', 'aménagement', 'jardin', 'cloture', 'clôture', 'terrasse', 'pavage', 'pave', 'pavé', 'allee', 'allée', 'gravier', 'piscine', 'abri', 'nettoyage', 'container', 'conteneur', 'echafaud', 'échafaud', 'location', 'transport', 'divers', 'evacuation des dechets', 'déchets'],
+};
+// lot proposé d'après la désignation (et la catégorie libre) : une simple proposition, toujours modifiable
+function guessLot(text) {
+  const t = ` ${String(text || '').toLowerCase()} `;
+  let best = ''; let n = 0;
+  for (const [k, ws] of Object.entries(LOT_WORDS)) { const c = ws.reduce((a, w) => a + (t.includes(w) ? 1 : 0), 0); if (c > n) { n = c; best = k; } }
+  return best;
 }
 function articlePrice(a, all) {
   const d = a.data;
@@ -504,25 +536,29 @@ function discountModal(doc, lines, onDone, label) {
 async function pickArticles(onPick) {
   const all = await db.list('article');
   if (!all.length) { toast('La bibliothèque est vide – ajoutez des articles dans le menu Bibliothèque', 4000); return; }
-  all.sort((a, b) => (a.data.category || '').localeCompare(b.data.category || '') || a.data.name.localeCompare(b.data.name));
+  const lotN = (a) => (LOTS[a.data.lot] ? Object.keys(LOTS).indexOf(a.data.lot) : 9);
+  all.sort((a, b) => lotN(a) - lotN(b) || (a.data.category || '').localeCompare(b.data.category || '') || a.data.name.localeCompare(b.data.name));
   const picked = new Map();
   const m = modal(`${mhead('Ajouter depuis la bibliothèque')}<div class="m-body">
     <div class="dt-tools"><label class="search">${I.search}<input type="search" placeholder="Rechercher (code, nom, catégorie)…"></label>
+      <select data-lot><option value="">Toutes les catégories</option>${Object.entries(LOTS).map(([k, l]) => `<option value="${k}" ${ui.pickLot === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}<option value="none" ${ui.pickLot === 'none' ? 'selected' : ''}>Non classé</option></select>
       <select data-kind><option value="">Tous les types</option>${Object.entries({ ...TYPES, ouvrage: 'Ouvrages' }).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
     <div class="pick-list"></div></div>
     <div class="m-foot"><span class="muted" data-cnt>0 sélectionné</span><span class="grow"></span><button class="btn" data-close>Annuler</button><button class="btn primary" data-ok>Ajouter</button></div>`, { wide: true });
   const draw = () => {
-    const q = $('input[type=search]', m.el).value.toLowerCase(); const k = $('[data-kind]', m.el).value;
-    const list = all.filter((a) => (!k || a.data.kind === k) && (!q || [a.data.code, a.data.name, a.data.category].join(' ').toLowerCase().includes(q)));
+    const q = $('input[type=search]', m.el).value.toLowerCase(); const k = $('[data-kind]', m.el).value; const lo = $('[data-lot]', m.el).value;
+    ui.pickLot = lo; saveUi();
+    const list = all.filter((a) => (!k || a.data.kind === k) && (!lo || (lo === 'none' ? !LOTS[a.data.lot] : a.data.lot === lo)) && (!q || [a.data.code, a.data.name, a.data.category].join(' ').toLowerCase().includes(q)));
     $('.pick-list', m.el).innerHTML = list.slice(0, 300).map((a) => `<label class="pick-row"><input type="checkbox" data-a="${a.id}" ${picked.has(a.id) ? 'checked' : ''}>
-      <i class="tdot" style="--c:${TYPE_COLORS[a.data.kind] || '#999'}"></i><span class="grow"><b>${esc(a.data.name)}</b><small class="muted">${esc([a.data.code, a.data.category, a.data.kind === 'ouvrage' ? 'Ouvrage' : TYPES[a.data.kind]].filter(Boolean).join(' · '))}</small></span>
+      <i class="tdot" style="--c:${TYPE_COLORS[a.data.kind] || '#999'}"></i><span class="grow"><b>${esc(a.data.name)}</b><small class="muted">${esc([a.data.code, LOTS[a.data.lot], a.data.category, a.data.kind === 'ouvrage' ? 'Ouvrage' : TYPES[a.data.kind]].filter(Boolean).join(' · '))}</small></span>
       <input class="qty" data-q="${a.id}" inputmode="decimal" value="${picked.get(a.id) ?? 1}" title="Quantité"><span class="muted">${esc(a.data.unit || '')}</span><b class="r">${money(articlePrice(a, all))}</b></label>`).join('') || '<div class="empty">Aucun résultat</div>';
     $$('[data-a]', m.el).forEach((c) => { c.onchange = () => { const id = +c.dataset.a; if (c.checked) picked.set(id, num($(`[data-q="${id}"]`, m.el).value) || 1); else picked.delete(id); $('[data-cnt]', m.el).textContent = `${picked.size} sélectionné(s)`; }; });
     $$('[data-q]', m.el).forEach((inp) => { inp.oninput = () => { const id = +inp.dataset.q; if (picked.has(id)) picked.set(id, num(inp.value)); }; inp.onclick = (e) => e.stopPropagation(); });
   };
-  $('input[type=search]', m.el).oninput = draw; $('[data-kind]', m.el).onchange = draw;
+  $('input[type=search]', m.el).oninput = draw; $('[data-kind]', m.el).onchange = draw; $('[data-lot]', m.el).onchange = draw;
   $('[data-ok]', m.el).onclick = () => {
-    const items = [...picked].map(([id, q]) => ({ ...lineFromArticle(all.find((a) => a.id === id), all), qty: q }));
+    const by = new Map(all.map((a) => [a.id, a]));
+    const items = [...picked].map(([id, q]) => ({ ...lineFromArticle(by.get(id), all), qty: q }));
     m.close(); if (items.length) onPick(items);
   };
   draw();

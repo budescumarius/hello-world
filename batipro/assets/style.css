@@ -2424,3 +2424,6 @@ details.card > summary { cursor: pointer; padding: 4px 0; }
 .lib-opt input { margin-top: 3px; flex: none; }
 .lib-opt > span { display: block; line-height: 1.4; }
 .lib-opt small { display: block; margin-top: 4px; }
+/* listes : période chargée (historique des grosses firmes) */
+.hist-band { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; padding: 6px 12px; font-size: 12.5px; color: var(--muted, #6b7280); background: var(--soft, rgba(0,0,0,.03)); border-radius: 8px; }
+.hist-band .btn { margin-left: auto; }

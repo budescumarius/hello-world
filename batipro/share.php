@@ -89,7 +89,8 @@ function share_answer(array $sh, bool $accept, string $name, string $note, strin
         $d['answer'] = ['ok' => $accept, 'name' => $name, 'note' => $note, 'via' => $via, 't' => date('c')];
         $who = $name !== '' ? $name : 'le sous-traitant';
         $d['history'] = array_merge((array)($d['history'] ?? []), [['t' => date('c'), 'by' => null, 'text' => ($accept ? 'Acceptée' : 'Refusée') . " par $who (" . ($via === 'app' ? 'dans son application BâtiPro' : 'lien de l\'e-mail') . ')' . ($note !== '' ? " : $note" : '')]]);
-        q('UPDATE items SET data = ?, lite = ?, version = version + 1, updated_at = ? WHERE id = ?', [json_encode($d, JSON_UNESCAPED_UNICODE), lite_json('order', $d), now(), (int)$row['id']]);
+        hz_schema();
+        q('UPDATE items SET data = ?, lite = ?, op = NULL, version = version + 1, updated_at = ? WHERE id = ?', [json_encode($d, JSON_UNESCAPED_UNICODE), lite_json('order', $d), now(), (int)$row['id']]);
         q('UPDATE shares SET answer = ?, answer_name = ?, answer_note = ?, answered_at = ? WHERE company_id = ? AND item_id = ?', [$accept ? 'accepte' : 'refuse', $name, $note, now(), $sender, (int)$sh['item_id']]);
         log_activity(null, 'update', 'order', (int)$row['id'], $row['project_id'] !== null ? (int)$row['project_id'] : null, (string)$row['number']);
         $snap = json_decode((string)$sh['snap'], true) ?: [];

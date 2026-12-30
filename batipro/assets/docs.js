@@ -228,7 +228,7 @@ async function totalsBlock(kind, it, t, paid) {
   let leftRow = '';
   // état d'avancement : acompte encore à déduire après cet état (acomptes du devis − déductions jusqu'à cet état inclus)
   if (kind === 'invoice' && d.kind === 'situation' && d.quoteId) {
-    const sib = (await db.list('invoice')).filter((i) => invOfQuotes(i, invQuoteIds(it)));
+    const sib = (await db.list('invoice', { all: true })).filter((i) => invOfQuotes(i, invQuoteIds(it)));
     const isAc = (l) => l.kind === 'item' && (l.deduction === 'acompte' || (!l.deduction && isDeduction(l) && /acompte/i.test(l.desc || '')));
     const adv = r2(sib.filter((i) => i.data.kind === 'acompte').reduce((a, i) => a + totals(i.data).base, 0));
     const no = num(d.situationNo) || 1;
@@ -239,7 +239,7 @@ async function totalsBlock(kind, it, t, paid) {
   // acompte non lié au devis, déduit à la main : ce qu'il en reste à déduire
   const libres = [...new Set(deds.filter((l) => l.deduction === 'acompteLibre' && l.acId).map((l) => +l.acId))];
   if (kind === 'invoice' && libres.length) {
-    const all = await db.list('invoice');
+    const all = await db.list('invoice', { all: true });
     for (const aid of libres) {
       const ac = all.find((i) => i.id === aid); if (!ac) continue;
       const base = totals(ac.data).base;

@@ -9,6 +9,12 @@ function expenseParts(e) {
   return [{ pid: e.project_id || null, amount: num(e.data.amount), category: e.data.category || 'divers' }];
 }
 const expenseFor = (e, pid) => expenseParts(e).filter((x) => x.pid === pid);
+// achats regroupés par chantier en une passe (statistiques, listes de chantiers : pas de parcours de tous les achats par chantier)
+function expensesByProject(list) {
+  const m = new Map();
+  for (const e of list) for (const pid of new Set(expenseParts(e).map((x) => x.pid))) { if (pid == null) continue; if (!m.has(pid)) m.set(pid, []); m.get(pid).push(e); }
+  return m;
+}
 const expenseAmountFor = (e, pid) => expenseFor(e, pid).reduce((a, x) => a + x.amount, 0);
 const isSplit = (e) => Array.isArray(e.data.alloc) && e.data.alloc.length > 1;
 

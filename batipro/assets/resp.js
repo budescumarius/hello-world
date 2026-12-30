@@ -40,7 +40,9 @@ async function respData(uid, period) {
   const noTeam = !!uid && !team.length; if (noTeam) team = active;
   const teamIds = new Set(team.map((e) => e.id));
   const inTeam = (x) => teamIds.has(+x.data.employeeId);
-  const by = (list, pid) => list.filter((x) => x.project_id === pid);
+  // documents regroupés par chantier une seule fois (grosses firmes : milliers de chantiers × dizaines de milliers de documents)
+  const GB = new Map(); const by = (list, pid) => { if (!GB.has(list)) GB.set(list, groupBy(list, (x) => x.project_id)); return GB.get(list).get(pid) || []; };
+  const GE = expensesByProject(m.expense);
   const inPer = (d) => d && d >= from && d <= to;
   const live = (p) => ['preparation', 'encours', 'reception'].includes(p.data.status);
   const projects = m.project.filter((p) => (uid
@@ -49,7 +51,7 @@ async function respData(uid, period) {
   const pids = new Set(projects.map((p) => p.id));
   const rows = projects.map((p) => {
     const invs = by(m.invoice, p.id);
-    const f = projectFinance(p, { quote: by(m.quote, p.id), invoice: invs, order: by(m.order, p.id), expense: m.expense, timesheet: by(m.timesheet, p.id) });
+    const f = projectFinance(p, { quote: by(m.quote, p.id), invoice: invs, order: by(m.order, p.id), expense: GE.get(p.id) || [], timesheet: by(m.timesheet, p.id) });
     const pc = respPct(p, f, invs); const value = f.budget * pc.v / 100;
     const asked = by(m.billreq, p.id).filter((b) => b.data.status === 'demandee').reduce((a, b) => a + num(b.data.amount), 0);
     const buy = f.real - (f.realBy.mo || 0);

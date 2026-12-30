@@ -813,6 +813,7 @@ function purchViewer(box, getFile, onAction) {
 const BUY_UNITS = { pc: 'pc', pce: 'pc', pcs: 'pc', st: 'pc', stk: 'pc', u: 'u', un: 'u', bte: 'bte', box: 'bte', paq: 'paq', pak: 'paq', m: 'm', ml: 'ml', m2: 'm²', 'm²': 'm²', m3: 'm³', 'm³': 'm³', kg: 'kg', t: 't', l: 'l', lt: 'l', h: 'h', rl: 'rl', sac: 'sac', zak: 'sac' };
 // skipDone : facture déjà lue → ignorée, sans relire le PDF
 async function learnPrices(e, { quiet = false, skipDone = false } = {}) {
+  if (e.data && e.data._lite) e = await db.get('expense', e.id); // venue d'une liste allégée : sans ses lignes
   const d = e.data;
   if (skipDone && d.bpDone) return { n: 0, skipped: true };
   let items = (d.items || []).filter((x) => num(x.qty) > 0 && num(x.price) > 0);
